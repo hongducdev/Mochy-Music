@@ -29,3 +29,5 @@ include(":modules:navidrome")
 include(":modules:navidrome-pack")
 include(":modules:monochrome")
 include(":modules:jiosaavn")
+
+include(":modules:soundcloud")

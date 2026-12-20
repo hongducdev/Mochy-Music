@@ -72,6 +72,7 @@ import com.mochyy.mochymusic.constants.DownloadQuality
 import com.mochyy.mochymusic.module.ServiceIds
 import com.mochyy.mochymusic.module.jiosaavn.JioSaavnModule
 import com.mochyy.mochymusic.module.monochrome.MonochromeModule
+import com.mochyy.mochymusic.module.soundcloud.SoundCloudModule
 import com.mochyy.mochymusic.modules.SourceModules
 import com.mochyy.mochymusic.modules.graph.QualityView
 import com.mochyy.mochymusic.modules.graph.Slot
@@ -516,6 +517,8 @@ internal fun formatTags(id: String, slot: Slot, picked: String?, pickedLabel: St
         }
         ServiceIds.APPLE_MUSIC -> if (picked == "he64") listOf("HE-AAC", "64 KBPS") else listOf("AAC", "256 KBPS")
         JioSaavnModule.Id -> listOf("AAC", "${picked ?: JioSaavnModule.Option320} KBPS")
+        SoundCloudModule.Id -> listOf("AAC", "160 KBPS")
+
         else -> {
             if (pickedLabel.isNullOrBlank()) {
                 listOf("AUDIO")

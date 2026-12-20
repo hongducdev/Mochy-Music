@@ -20,6 +20,7 @@ import com.mochyy.mochymusic.module.SourceStream
 import com.mochyy.mochymusic.module.StreamFormat
 import com.mochyy.mochymusic.module.TrackQuery
 import com.mochyy.mochymusic.module.monochrome.MonochromeModule
+import com.mochyy.mochymusic.module.soundcloud.SoundCloudModule
 import com.mochyy.mochymusic.modules.graph.AppRoutes
 import com.mochyy.mochymusic.modules.graph.ProviderStats
 import com.mochyy.mochymusic.modules.graph.Slot
@@ -123,7 +124,7 @@ class SourceModules @Inject constructor(
         if (!AppRoutes.isLive(Slot.Stream)) return emptyList()
         return entries.value.mapNotNull { entry ->
             val source = entry.module
-            val catalog = source is MonochromeModule || source is JioSaavnModule || (source is WebModule && source.manifest.playsSongs)
+            val catalog = source is MonochromeModule || source is JioSaavnModule || source is SoundCloudModule || (source is WebModule && source.manifest.playsSongs)
             if (entry.enabled && catalog && !AppRoutes.isPaused(Slot.Search, entry.id) &&
                 !AppRoutes.isPaused(Slot.Stream, entry.id)) entry.id to source.info.name else null
         }
@@ -146,6 +147,7 @@ class SourceModules @Inject constructor(
             is WebModule -> return source.search(query, playbackPicks(id, source), page)
             is MonochromeModule -> source.searchCatalog(query)
             is JioSaavnModule -> source.searchCatalog(query)
+            is SoundCloudModule -> source.searchCatalog(query)
             else -> return emptyList()
         }
         return tracks.map { ProviderRow(it, if (source is MonochromeModule) "FLAC" else "AAC", null, null, false) }
@@ -164,6 +166,8 @@ class SourceModules @Inject constructor(
                 is MonochromeModule -> source.catalogStream(CatalogTrack(row, track.title, track.artists.joinToString(),
                     track.album, track.durationMs, track.isrc), track)
                 is JioSaavnModule -> source.catalogStream(row, track, picks)
+                is SoundCloudModule -> source.catalogStream(row, track, picks)
+
                 else -> null
             }
         }

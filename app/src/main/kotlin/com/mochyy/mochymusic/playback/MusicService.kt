@@ -6256,7 +6256,8 @@ class MusicService :
         val cacheKey = "$ModuleCacheKeyPrefix$providerId|$variant|$mediaId"
         val restricted = com.mochyy.mochymusic.modules.security.ModuleTraffic.restricted(providerId) ||
             providerId == com.mochyy.mochymusic.module.monochrome.MonochromeModule.Id ||
-            providerId == com.mochyy.mochymusic.module.jiosaavn.JioSaavnModule.Id
+            providerId == com.mochyy.mochymusic.module.jiosaavn.JioSaavnModule.Id ||
+            providerId == com.mochyy.mochymusic.module.soundcloud.SoundCloudModule.Id
         if (!restricted) moduleStreamHeaders[cacheKey] = stream.headers
         val guardedSource = if (restricted) {
             val source = ModuleStreamFactory(providerId, stream.url, stream.headers)

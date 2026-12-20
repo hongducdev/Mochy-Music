@@ -58,6 +58,7 @@ import kotlin.math.roundToInt
 import com.mochyy.mochymusic.constants.StudioForVideosKey
 import com.mochyy.mochymusic.module.ServiceIds
 import com.mochyy.mochymusic.module.monochrome.MonochromeModule
+import com.mochyy.mochymusic.module.soundcloud.SoundCloudModule
 import com.mochyy.mochymusic.modules.SourceModules
 import com.mochyy.mochymusic.modules.graph.QualityView
 import com.mochyy.mochymusic.modules.graph.Slot
@@ -363,6 +364,8 @@ internal fun providerLogo(id: String): Int? = when (id) {
     ServiceIds.APPLE_MUSIC -> R.drawable.provider_apple_music
     ServiceIds.NAVIDROME -> R.drawable.provider_navidrome
     MonochromeModule.Id -> R.drawable.provider_monochrome
+    SoundCloudModule.Id -> R.drawable.provider_soundcloud
+
     SourceModules.YouTubeId -> R.drawable.provider_youtube_music
     else -> null
 }

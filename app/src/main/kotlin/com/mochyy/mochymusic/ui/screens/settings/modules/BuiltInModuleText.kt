@@ -8,6 +8,7 @@ import com.mochyy.mochymusic.module.ModuleChoice
 import com.mochyy.mochymusic.module.ServiceIds
 import com.mochyy.mochymusic.module.jiosaavn.JioSaavnModule
 import com.mochyy.mochymusic.module.monochrome.MonochromeModule
+import com.mochyy.mochymusic.module.soundcloud.SoundCloudModule
 import com.mochyy.mochymusic.modules.ModuleEntry
 import com.mochyy.mochymusic.modules.ModuleOrigin
 import java.util.Locale
@@ -22,6 +23,8 @@ internal fun builtInModuleDescription(entry: ModuleEntry): String {
         ServiceIds.SPOTIFY -> R.string.builtin_module_spotify_description
         MonochromeModule.Id -> R.string.builtin_module_monochrome_description
         JioSaavnModule.Id -> R.string.builtin_module_jiosaavn_description
+        SoundCloudModule.Id -> R.string.builtin_module_soundcloud_description
+
         else -> return entry.module.info.description
     }
     return stringResource(resource)
