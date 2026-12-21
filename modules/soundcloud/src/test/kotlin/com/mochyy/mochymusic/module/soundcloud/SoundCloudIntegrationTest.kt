@@ -552,6 +552,14 @@ class SoundCloudIntegrationTest {
     }
 
     @Test
+    fun `recommendations skip non numeric seed ids instead of requesting a bad related url`() = runBlocking {
+        val (module, host) = signedIn()
+        assertTrue(module.recommendations(seedTracks = listOf("eastside"), seedArtists = emptyList(), limit = 5).isEmpty())
+        assertTrue(host.requests.isEmpty())
+        assertFalse(host.logs.any { "collection failed" in it })
+    }
+
+    @Test
     fun `maps history, shelves and recommendations`() = runBlocking {
         val (module, host) = signedIn { request ->
             val path = request.url.substringAfter("https://api-v2.soundcloud.com")
