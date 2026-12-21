@@ -386,6 +386,34 @@ class SoundCloudIntegrationTest {
     }
 
     @Test
+    fun `liked tracks pagination follows cursor next_href instead of numeric offset`() = runBlocking {
+        val (module, host) = signedIn { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/users/1001/playlists_without_albums") ->
+                    HttpResponse(200, """{"collection":[]}""".toByteArray())
+                request.url.startsWith("https://api-v2.soundcloud.com/users/1001/track_likes?") -> {
+                    if (request.url.contains("offset=2026-12-05T10%3A00%3A00.000Z%2Cuser-track-likes%2C000-1")) {
+                        HttpResponse(200, resource("integration_track_likes_page2.json").toByteArray())
+                    } else {
+                        HttpResponse(200, resource("integration_track_likes_page1.json").toByteArray())
+                    }
+                }
+                else -> null
+            }
+        }
+        val likedPlaylist = module.playlists().first { it.id == SoundCloudModule.LikedId }
+        val tracks = module.playlistTracks(likedPlaylist)
+        assertEquals(listOf("610000001", "550305384"), tracks.map { it.id })
+        val requests = host.requests.filter { it.url.contains("/users/1001/track_likes?") }
+        assertEquals(2, requests.size)
+        assertFalse(requests[0].url.contains("offset="))
+        assertTrue(requests[0].url.contains("limit=200"))
+        assertTrue(requests[1].url.contains("offset=2026-12-05T10%3A00%3A00.000Z%2Cuser-track-likes%2C000-1"))
+        assertTrue(requests[1].url.endsWith("&client_id=$ClientId"))
+        assertFalse(host.logs.any { "liked tracks failed" in it })
+    }
+
+    @Test
     fun `lists liked songs with hydration and writes track likes`() = runBlocking {
         val (module, host) = signedIn { request ->
             when {

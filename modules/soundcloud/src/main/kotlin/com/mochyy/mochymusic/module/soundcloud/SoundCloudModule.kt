@@ -373,26 +373,31 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         val userId = currentUserId() ?: return emptyList()
         val wanted = limit.coerceIn(1, 1000)
         val out = ArrayList<IntegrationTrack>()
-        var offset = 0
+        var nextHref: String? = null
         var pages = 0
         while (out.size < wanted && pages++ < 10) {
-            val pageSize = (wanted - out.size).coerceAtMost(200)
+            val currentNext = nextHref
             val res = apiGet { client ->
-                queryUrl(
-                    "$UsersUrl/${enc(userId)}/track_likes",
-                    listOf("client_id" to client, "limit" to pageSize.toString()) + if (offset > 0) listOf("offset" to offset.toString()) else emptyList(),
-                )
+                if (currentNext != null) {
+                    queryUrl(currentNext, listOf("client_id" to client))
+                } else {
+                    val pageSize = wanted.coerceAtMost(200)
+                    queryUrl(
+                        "$UsersUrl/${enc(userId)}/track_likes",
+                        listOf("client_id" to client, "limit" to pageSize.toString()),
+                    )
+                }
             }
             when (res) {
                 is ApiResult.Ok -> {
                     val root = parseJsonObject(res.text) ?: break
                     val items = root["collection"] as? JsonArray ?: break
-                    val pageTracks = integrationTracksFromItems(items)
-                    out += pageTracks
-                    val nextHref = root.string("next_href")
+                    out += integrationTracksFromItems(items)
                     if (items.isEmpty()) break
-                    offset += items.size
-                    if (nextHref.isNullOrBlank() && items.size < pageSize) break
+                    // SoundCloud's likes collection pages by an opaque cursor in next_href, not a numeric offset
+                    val next = root.string("next_href")?.takeIf { it.startsWith(ApiRoot) && it != currentNext }
+                    if (next == null) break
+                    nextHref = next
                 }
                 is ApiResult.Failure -> {
                     host.log("SoundCloud liked tracks failed: ${res.reason}")
