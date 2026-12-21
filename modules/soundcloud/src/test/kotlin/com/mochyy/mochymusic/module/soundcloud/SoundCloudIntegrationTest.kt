@@ -101,10 +101,10 @@ class SoundCloudIntegrationTest {
     }
 
     @Test
-    fun `captures a url decoded oauth cookie, verifies me, persists and signs out`() = runBlocking {
+    fun `captures a url decoded oauth cookie without http, verifies me, persists and signs out`() = runBlocking {
         val host = FakeHost { request ->
             if (request.url.startsWith("https://api-v2.soundcloud.com/me")) {
-                if (request.headers["Authorization"] == "OAuth oauth-token=decoded") {
+                if (request.headers["Authorization"] == "OAuth $UrlDecodedToken") {
                     HttpResponse(200, resource("integration_me.json").toByteArray())
                 } else {
                     HttpResponse(401, ByteArray(0))
@@ -115,17 +115,23 @@ class SoundCloudIntegrationTest {
         val module = SoundCloudModule().also { it.attach(host) }
         assertEquals(AccountState.SignedOut, module.accountState())
 
-        assertFalse(module.onSignInHeader("cookie", "oauth_token=oauth%2Dtoken%3Ddecoded", "https://evil.example/"))
+        assertFalse(module.onSignInHeader("cookie", "oauth_token=${UrlDecodedToken.replace(".", "%2E")}", "https://evil.example/"))
         assertNull(host.stored["oauth_token"])
 
         assertTrue(
             module.onSignInHeader(
                 "cookie",
-                "foo=bar; oauth_token=oauth%2Dtoken%3Ddecoded; auth_token=legacy",
+                "foo=bar; oauth_token=${UrlDecodedToken.replace(".", "%2E")}; auth_token=legacy",
                 "https://soundcloud.com/signin",
             ),
         )
-        assertEquals("oauth-token=decoded", host.stored["oauth_token"])
+        assertTrue(host.requests.isEmpty())
+        assertNull(host.stored["oauth_token"])
+        assertNull(module.profile())
+        assertEquals(AccountState.SignedOut, module.accountState())
+
+        assertEquals(AccountState.SignedIn("testuser"), module.verifyAccount())
+        assertEquals(UrlDecodedToken, host.stored["oauth_token"])
         assertEquals("1001", host.stored["user_id"])
         assertEquals("Test User", host.stored["profile_name"])
         assertEquals(AccountState.SignedIn("testuser"), module.accountState())
@@ -136,18 +142,22 @@ class SoundCloudIntegrationTest {
         assertEquals("https://i1.sndcdn.com/avatars-1001-t500x500.jpg", profile?.avatarUrl)
         assertEquals("https://soundcloud.com/testuser", profile?.profileUrl)
         val meRequest = host.requests.first { it.url.startsWith("https://api-v2.soundcloud.com/me") }
-        assertEquals("OAuth oauth-token=decoded", meRequest.headers["Authorization"])
+        assertEquals("OAuth $UrlDecodedToken", meRequest.headers["Authorization"])
+        assertTrue(host.logs.any { "account verified" in it })
 
-        // legacy auth_token cookie also works
+        // legacy auth_token cookie also works; still zero http until verifyAccount
         val (legacy, legacyHost) = signedOut { request ->
             if (request.url.startsWith("https://api-v2.soundcloud.com/me")) {
-                if (request.headers["Authorization"] == "OAuth legacy-token") {
+                if (request.headers["Authorization"] == "OAuth $LegacyToken") {
                     HttpResponse(200, resource("integration_me.json").toByteArray())
                 } else HttpResponse(401, ByteArray(0))
             } else null
         }
-        assertTrue(legacy.onSignInHeader("Cookie", "auth_token=legacy-token", "https://secure.soundcloud.com/"))
-        assertEquals("legacy-token", legacyHost.stored["oauth_token"])
+        assertTrue(legacy.onSignInHeader("Cookie", "auth_token=$LegacyToken", "https://secure.soundcloud.com/"))
+        assertTrue(legacyHost.requests.isEmpty())
+        assertEquals(AccountState.SignedOut, legacy.accountState())
+        assertEquals(AccountState.SignedIn("testuser"), legacy.verifyAccount())
+        assertEquals(LegacyToken, legacyHost.stored["oauth_token"])
 
         // a new module instance sees the persisted account
         val restarted = SoundCloudModule().also { it.attach(host) }
@@ -164,16 +174,142 @@ class SoundCloudIntegrationTest {
     }
 
     @Test
-    fun `refuses a sign in when me rejects the token`() {
+    fun `rejects malformed sign-in tokens without touching http or storage`() {
+        val host = FakeHost()
+        host.stored["client_id"] = ClientId
+        val module = SoundCloudModule().also { it.attach(host) }
+        val malformed = listOf(
+            "",
+            "   ",
+            "short-token",
+            "a".repeat(19),
+            "valid-token-with space-123456",
+            "<script>alert(document.cookie)</script>",
+            "valid-token-control-\u0001-1234567890",
+            "valid-token-nonascii-\u00e9-1234567890",
+            "valid-token-bad-char-1234567890=",
+        )
+        for (raw in malformed) {
+            assertFalse("accepted $raw", module.onSignInHeader("cookie", "oauth_token=$raw", "https://soundcloud.com/"))
+        }
+        assertTrue(host.requests.isEmpty())
+        assertNull(host.stored["oauth_token"])
+        assertEquals(AccountState.SignedOut, module.accountState())
+
+        assertNotNull(module.validSessionToken("$JwtToken"))
+        assertNotNull(module.validSessionToken(LegacyToken))
+        assertNull(module.validSessionToken("a".repeat(19)))
+        assertNull(module.validSessionToken("${JwtToken} "))
+        assertNull(module.validSessionToken("${JwtToken}\n"))
+        assertNull(module.validSessionToken("${JwtToken}=="))
+        assertNull(module.validSessionToken("${JwtToken}\u00e9"))
+    }
+
+    @Test
+    fun `rejects a provisional token when me returns 401 and clears it`() = runBlocking {
         val host = FakeHost { request ->
             if (request.url.startsWith("https://api-v2.soundcloud.com/me")) HttpResponse(401, ByteArray(0)) else null
         }
         host.stored["client_id"] = ClientId
         val module = SoundCloudModule().also { it.attach(host) }
-        assertFalse(module.onSignInHeader("cookie", "oauth_token=bad-token", "https://soundcloud.com/"))
+        assertTrue(module.onSignInHeader("cookie", "oauth_token=$JwtToken; datadome=$InitialDataDome", "https://soundcloud.com/"))
+        assertTrue(host.requests.isEmpty())
+        val state = module.verifyAccount()
+        assertEquals(AccountState.SignedOut, state)
         assertNull(host.stored["oauth_token"])
+        assertNull(host.stored["datadome"])
+        assertNull(module.profile())
         assertEquals(AccountState.SignedOut, module.accountState())
-        assertTrue(host.logs.any { "sign-in check failed" in it })
+        assertTrue(host.logs.any { "sign-in token rejected: HTTP 401" in it })
+        assertFalse(host.logs.any { "sign-in check failed" in it })
+    }
+
+    @Test
+    fun `attaches datadome and browser headers and persists renewed datadome from responses`() = runBlocking {
+        val renewed = "renewed-datadome~value-9876543210"
+        val latest = "latest-datadome~value-1122334455"
+        val searchDataDomes = ArrayList<String?>()
+        val host = FakeHost { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/me") -> {
+                    assertEquals("OAuth $DataDomeToken", request.headers["Authorization"])
+                    assertEquals(InitialDataDome, request.headers["X-DataDome-ClientId"])
+                    assertEquals("datadome=$InitialDataDome", request.headers["Cookie"])
+                    assertEquals("https://soundcloud.com", request.headers["Origin"])
+                    assertEquals("https://soundcloud.com/", request.headers["Referer"])
+                    assertNotNull(request.headers["Accept-Language"])
+                    HttpResponse(
+                        200,
+                        resource("integration_me.json").toByteArray(),
+                        mapOf("x-set-cookie" to "foo=bar; datadome=$renewed; Path=/; Domain=.soundcloud.com"),
+                    )
+                }
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") -> {
+                    assertEquals("OAuth $DataDomeToken", request.headers["Authorization"])
+                    val sent = request.headers["X-DataDome-ClientId"]
+                    assertTrue(sent == renewed || sent == latest)
+                    assertEquals("datadome=$sent", request.headers["Cookie"])
+                    searchDataDomes += sent
+                    HttpResponse(
+                        200,
+                        resource("integration_search_tracks.json").toByteArray(),
+                        mapOf("x-set-cookie" to "datadome=$latest; Max-Age=31536000; Path=/"),
+                    )
+                }
+                else -> null
+            }
+        }
+        host.stored["client_id"] = ClientId
+        val module = SoundCloudModule().also { it.attach(host) }
+        assertTrue(
+            module.onSignInHeader(
+                "cookie",
+                "foo=bar; oauth_token=$DataDomeToken; datadome=$InitialDataDome",
+                "https://soundcloud.com/",
+            ),
+        )
+        assertTrue(host.requests.isEmpty())
+        assertEquals(AccountState.SignedIn("testuser"), module.verifyAccount())
+        assertEquals(renewed, host.stored["datadome"])
+
+        module.searchCatalog("Eastside")
+        assertEquals(latest, host.stored["datadome"])
+        val searchRequest = host.requests.first { it.url.contains("/search/tracks") }
+        assertEquals(renewed, searchRequest.headers["X-DataDome-ClientId"])
+        assertEquals("datadome=$renewed", searchRequest.headers["Cookie"])
+        assertTrue(host.requests.all { request ->
+            request.headers["Origin"] == "https://soundcloud.com" &&
+                request.headers["Referer"] == "https://soundcloud.com/" &&
+                request.headers["Accept-Language"] != null
+        })
+
+        val nextSearch = module.searchCatalog("Eastside")
+        assertTrue(nextSearch.isNotEmpty())
+        assertEquals(listOf(renewed, latest), searchDataDomes)
+
+        module.signOut()
+        assertNull(host.stored["datadome"])
+    }
+
+    @Test
+    fun `apiCall reports exception class and redacts secrets from the reason`() {
+        val (module, host) = signedIn { request ->
+            if (request.url.startsWith("https://api-v2.soundcloud.com/me")) {
+                throw IllegalStateException("socket failed for $Token and $StoredDataDome")
+            }
+            null
+        }
+        host.stored["datadome"] = StoredDataDome
+        val result = module.apiGetWithToken(
+            { id -> module.queryUrl("https://api-v2.soundcloud.com/me", listOf("client_id" to id)) },
+            token = Token,
+            markExpiredOn401 = false,
+        )
+        val failure = result as SoundCloudModule.ApiResult.Failure
+        assertTrue(failure.reason.startsWith("SoundCloud didn't answer: IllegalStateException: socket failed for "))
+        assertTrue(failure.reason.contains("[redacted]"))
+        assertFalse(failure.reason.contains(Token))
+        assertFalse(failure.reason.contains(StoredDataDome))
     }
 
     @Test
@@ -560,6 +696,12 @@ class SoundCloudIntegrationTest {
 
     companion object {
         private const val ClientId = "testclientid0123456789abcdefgh"
-        private const val Token = "oauth-token-123"
+        private const val Token = "2-1234567890abcdefghijklmnop"
+        private const val JwtToken = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMDAxIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        private const val UrlDecodedToken = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMDAxIn0.decoded-signature-123456"
+        private const val LegacyToken = "2-legacy1234567890abcdefghijk"
+        private const val DataDomeToken = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMDAxIn0.datadome-signature-123456"
+        private const val InitialDataDome = "initial-datadome+value~1234567890"
+        private const val StoredDataDome = "stored-datadome~value-5566778899"
     }
 }
