@@ -1,0 +1,151 @@
+{
+  "collection": [
+    {
+      "id": 2311804454,
+      "kind": "track",
+      "title": "Nguyễn Hùng - Còn Gì Đẹp Hơn (HungNgo Remix)",
+      "user": {"username": "HungNgo"},
+      "duration": 276430,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2311804454/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4"}
+          }
+        ]
+      },
+      "track_authorization": "remix-token"
+    },
+    {
+      "id": 2193608091,
+      "kind": "track",
+      "title": "Còn Gì Đẹp Hơn (Metal Version Rock) - Nguyễn Hùng",
+      "user": {"username": "Em Xinh Say Hi"},
+      "duration": 276430,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2193608091/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4"}
+          }
+        ]
+      },
+      "track_authorization": "metal-token"
+    },
+    {
+      "id": 900000002,
+      "kind": "track",
+      "title": "Còn Gì Đẹp Hơn (guitar cover) - Nguyễn Hùng",
+      "user": {"username": "Cover Artist"},
+      "duration": 276430,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:900000002/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4"}
+          }
+        ]
+      },
+      "track_authorization": "cover-token"
+    },
+    {
+      "id": 900000003,
+      "kind": "track",
+      "title": "Một Bài Hát Khác - Nguyễn Hùng",
+      "user": {"username": "Other Upload"},
+      "duration": 276430,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:900000003/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4"}
+          }
+        ]
+      },
+      "track_authorization": "wrong-token"
+    },
+    {
+      "id": 2137289388,
+      "kind": "track",
+      "title": "'CÒN GÌ ĐẸP HƠN' (Nhạc phim Mưa đỏ) - Nguyễn Hùng",
+      "user": {"username": "Nakuan:>"},
+      "duration": 282470,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2137289388/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4"}
+          }
+        ]
+      },
+      "track_authorization": "nakuan-token"
+    },
+    {
+      "id": 2154103512,
+      "kind": "track",
+      "title": "Còn gì đẹp hơn(Mưa đỏ)-Nguyễn Hùng",
+      "user": {"username": "n_.hh5"},
+      "duration": 256416,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2154103512/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4"}
+          }
+        ]
+      },
+      "track_authorization": "n-hh5-token"
+    },
+    {
+      "id": 2137937790,
+      "kind": "track",
+      "title": "Còn gì đẹp hơn - Nguyễn Hùng | Ost \"Mưa Đỏ \"",
+      "user": {"username": "luminous"},
+      "artwork_url": "https://i1.sndcdn.com/artworks-muado-large.jpg",
+      "duration": 276430,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2137937790/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+          },
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2137937790/abrsq/hls",
+            "preset": "abr_sq",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mpegurl"}
+          }
+        ]
+      },
+      "track_authorization": "luminous-token"
+    }
+  ]
+}

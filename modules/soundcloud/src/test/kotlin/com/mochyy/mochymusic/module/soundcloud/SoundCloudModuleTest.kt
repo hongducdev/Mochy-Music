@@ -469,6 +469,100 @@ class SoundCloudModuleTest {
     }
 
     @Test
+    fun `matches a reupload whose title names the queried artist`() = runBlocking {
+        val (module, host) = module { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") ->
+                    HttpResponse(200, resource("search_vstra.json").toByteArray())
+                request.url.startsWith("https://api-v2.soundcloud.com/media/") ->
+                    HttpResponse(200, """{"url":"https://playback.media-streaming.soundcloud.cloud/abc/vstra/aac_160k/playlist.m3u8"}""".toByteArray())
+                else -> null
+            }
+        }
+        // the official audio on YouTube runs 3:32 while this full SoundCloud reupload is 2:56
+        val query = TrackQuery("Hôn Vào Đây Đi (feat. Hairan & antransax)", listOf("VSTRA", "Tyronee"), durationMs = 212_000)
+        val tracks = module.tracksIn(resource("search_vstra.json"))!!
+
+        val ranked = module.rankedMatches(query, tracks)
+        assertEquals(listOf("2236761665"), ranked.map { it.track.catalog.id })
+        assertTrue(ranked.single().score > 0.75f)
+
+        val found = module.resolve(query, emptyMap()) as ResolveResult.Found
+        assertEquals("2236761665", found.stream.matched.id)
+        assertEquals("hôn vào đây đi - vstra", found.stream.matched.title)
+        assertEquals("Bycelane", found.stream.matched.artist)
+        assertEquals("AAC 160", found.stream.qualityLabel)
+        assertTrue(found.stream.matched.confidence > 0.75f)
+        val searches = host.requests.filter { it.url.startsWith("https://api-v2.soundcloud.com/search/tracks") }
+        assertEquals(1, searches.size)
+        assertEquals("VSTRA hon vao đay đi", queryParam(searches.single().url, "q"))
+    }
+
+    @Test
+    fun `matches a reupload with a soundtrack qualifier and rejects remixes`() = runBlocking {
+        val (module, host) = module { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") ->
+                    HttpResponse(200, resource("search_nguyen_hung.json").toByteArray())
+                request.url.startsWith("https://api-v2.soundcloud.com/media/") ->
+                    HttpResponse(200, """{"url":"https://playback.media-streaming.soundcloud.cloud/abc/muado/aac_160k/playlist.m3u8"}""".toByteArray())
+                else -> null
+            }
+        }
+        val query = TrackQuery("Còn Gì Đẹp Hơn (Mưa Đỏ Original Soundtrack)", listOf("Nguyễn Hùng"), durationMs = 282_000)
+        val tracks = module.tracksIn(resource("search_nguyen_hung.json"))!!
+
+        val ranked = module.rankedMatches(query, tracks)
+        assertTrue(ranked.first().track.catalog.id in setOf("2137289388", "2137937790"))
+        val rejected = setOf("2311804454", "2193608091", "900000002", "900000003")
+        assertFalse(ranked.any { it.track.catalog.id in rejected })
+
+        val found = module.resolve(query, emptyMap()) as ResolveResult.Found
+        assertTrue(found.stream.matched.id in setOf("2137289388", "2137937790"))
+        assertTrue(found.stream.matched.title.startsWith("Còn gì đẹp hơn", ignoreCase = true) || found.stream.matched.title.startsWith("'CÒN GÌ ĐẸP HƠN'", ignoreCase = true))
+        assertTrue(found.stream.matched.confidence > 0.9f)
+    }
+
+    @Test
+    fun `falls back to cleaned queries when the primary query has no match`() = runBlocking {
+        val query = TrackQuery("Còn Gì Đẹp Hơn (Mưa Đỏ Original Soundtrack)", listOf("Nguyễn Hùng"), durationMs = 282_000)
+        val (probe, _) = module()
+        val queries = probe.searchQueries(query)
+        assertEquals(3, queries.size)
+        assertTrue("soundtrack" in queries[0])
+        assertFalse("soundtrack" in queries[1])
+        assertTrue(queries[1].startsWith("Nguyễn Hùng "))
+        assertEquals(queries[1].removePrefix("Nguyễn Hùng "), queries[2])
+
+        val (module, host) = module { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") -> {
+                    val q = queryParam(request.url, "q").orEmpty()
+                    if (q == queries[1]) HttpResponse(200, resource("search_nguyen_hung.json").toByteArray())
+                    else HttpResponse(200, """{"collection":[]}""".toByteArray())
+                }
+                request.url.startsWith("https://api-v2.soundcloud.com/media/") ->
+                    HttpResponse(200, """{"url":"https://playback.media-streaming.soundcloud.cloud/abc/muado/aac_160k/playlist.m3u8"}""".toByteArray())
+                else -> null
+            }
+        }
+        val report = ArrayList<DiagnosticStep>()
+        val found = module.diagnose(query, emptyMap()) { report += it } as ResolveResult.Found
+        assertTrue(found.stream.matched.id in setOf("2137289388", "2137937790"))
+        val searches = host.requests.filter { it.url.contains("/search/tracks") }
+        assertEquals(2, searches.size)
+        assertEquals(queries[0], queryParam(searches[0].url, "q"))
+        assertEquals(queries[1], queryParam(searches[1].url, "q"))
+        assertTrue(report.any { it.name == "Find the song" && it.ok == null && "No match for" in it.detail && "trying" in it.detail })
+    }
+
+    private fun queryParam(url: String, name: String): String? =
+        url.substringAfter('?', "").split('&')
+            .firstOrNull { it.startsWith("$name=") }
+            ?.substringAfter('=')
+            ?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+
+    @Test
     fun `handles rate limiting with a clear error`() = runBlocking {
         val (module, _) = module { request ->
             if (request.url.contains("/search/tracks")) HttpResponse(429, "{}".toByteArray()) else null

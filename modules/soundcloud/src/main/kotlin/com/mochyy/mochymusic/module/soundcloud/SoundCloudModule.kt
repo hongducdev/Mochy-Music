@@ -24,6 +24,8 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+import kotlin.math.exp
 
 /** soundcloud's public catalog as hls aac through the same website api and client id its web player uses; no account, no downloads */
 class SoundCloudModule : SourceModule {
@@ -67,35 +69,149 @@ class SoundCloudModule : SourceModule {
 
         report(DiagnosticStep("Find the song", null, "Searching SoundCloud…"))
         val found = matches[key] ?: run {
-            val query = "${track.artists.firstOrNull().orEmpty()} ${TrackMatcher.core(track.title)}".trim()
-            val items = when (val result = search(query)) {
-                is SearchOutcome.Ok -> result.tracks
-                is SearchOutcome.Failure -> {
-                    report(DiagnosticStep("Find the song", false, result.reason))
-                    return ResolveResult.Unavailable(result.reason)
+            val queries = searchQueries(track)
+            var previous: String? = null
+            var matched: Track? = null
+            for (query in queries) {
+                if (previous != null) {
+                    report(DiagnosticStep("Find the song", null, "No match for “$previous”; trying “$query”"))
+                }
+                previous = query
+                val items = when (val result = search(query)) {
+                    is SearchOutcome.Ok -> result.tracks
+                    is SearchOutcome.Failure -> {
+                        report(DiagnosticStep("Find the song", false, result.reason))
+                        return ResolveResult.Unavailable(result.reason)
+                    }
+                }
+                val ranked = rankedMatches(track, items)
+                // an encrypted FairPlay-only or progressive result can still sit ahead of a playable one; walk the ranked matches
+                val best = ranked.firstOrNull { it.track.transcodings.isEmpty() || chooseTranscoding(it.track.transcodings) != null }
+                    ?: ranked.firstOrNull()
+                if (best != null) {
+                    if (best.track.transcodings.isNotEmpty() && chooseTranscoding(best.track.transcodings) == null) {
+                        val reason = unplayableReason(best.track)
+                        report(DiagnosticStep("Find the song", true, "${best.track.catalog.title} · ${best.track.catalog.artist}"))
+                        report(DiagnosticStep("Stream", false, reason))
+                        host.log("SoundCloud ${best.track.catalog.id}: $reason")
+                        return ResolveResult.NotFound(reason)
+                    }
+                    matched = best.track
+                    break
                 }
             }
-            val ranked = TrackMatcher.ranked(track, items.map { it.catalog })
-                .mapNotNull { scored -> items.firstOrNull { it.catalog === scored.track } }
-            // an encrypted FairPlay-only or progressive result can still sit ahead of a playable one; walk the ranked matches
-            val best = ranked.firstOrNull { it.transcodings.isEmpty() || chooseTranscoding(it.transcodings) != null }
-                ?: ranked.firstOrNull()
-            if (best == null) {
+            if (matched == null) {
                 misses[key] = System.currentTimeMillis()
                 report(DiagnosticStep("Find the song", false, "No matching recording of “${track.title}”"))
                 return ResolveResult.NotFound("No matching recording on SoundCloud")
             }
-            if (best.transcodings.isNotEmpty() && chooseTranscoding(best.transcodings) == null) {
-                val reason = unplayableReason(best)
-                report(DiagnosticStep("Find the song", true, "${best.catalog.title} · ${best.catalog.artist}"))
-                report(DiagnosticStep("Stream", false, reason))
-                host.log("SoundCloud ${best.catalog.id}: $reason")
-                return ResolveResult.NotFound(reason)
-            }
-            matches[key] = best
-            best
+            matches[key] = matched
+            matched
         }
         return openTrack(found, track, report)
+    }
+
+    internal fun searchQueries(track: TrackQuery): List<String> {
+        val titleCore = TrackMatcher.core(track.title)
+        val cleanedTitle = cleanTitleText(track.title)
+        val artist = track.artists.firstOrNull().orEmpty().trim()
+        val queries = ArrayList<String>()
+        if (artist.isNotEmpty()) queries += "$artist $titleCore"
+        if (cleanedTitle.isNotEmpty() && cleanedTitle != titleCore) queries += "$artist $cleanedTitle"
+        if (cleanedTitle.isNotEmpty()) queries += cleanedTitle
+        return queries
+            .map { it.replace(Regex("""\s+"""), " ").trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+    }
+
+    internal fun rankedMatches(query: TrackQuery, tracks: List<Track>): List<RankedMatch> {
+        val isrc = query.isrc?.trim()?.takeIf { it.isNotEmpty() }
+        return tracks.mapNotNull { track ->
+            val score = if (isrc != null && track.catalog.isrc?.trim().equals(isrc, ignoreCase = true)) {
+                1f
+            } else {
+                val exact = TrackMatcher.score(query, track.catalog)
+                if (exact >= MatchThreshold) exact else reuploadScore(query, track)
+            }
+            if (score >= MatchThreshold) RankedMatch(track, score) else null
+        }.sortedByDescending { it.score }
+    }
+
+    private fun reuploadScore(query: TrackQuery, track: Track): Float {
+        val queryRaw = TrackMatcher.foldText(query.title)
+        val candidateRaw = TrackMatcher.foldText(track.catalog.title)
+        if (versionMarkers(queryRaw) != versionMarkers(candidateRaw)) return 0f
+        if (!artistMatches(query, track)) return 0f
+        val queryTitle = cleanTitleText(query.title)
+        if (queryTitle.isEmpty()) return 0f
+        val title = candidateTitleVariants(track.catalog.title)
+            .maxOfOrNull { TrackMatcher.titleSimilarity(queryTitle, it) }
+            ?: 0f
+        if (title < MinReuploadTitle) return 0f
+        val duration = reuploadDurationScore(query.durationMs, track.catalog.durationMs)
+        if (duration <= 0f) return 0f
+        // the uploader or title already names the queried artist; title + duration decide between remixes and reuploads
+        return (0.50f * title + 0.35f * duration + 0.15f).coerceIn(0f, 1f)
+    }
+
+    private fun artistMatches(query: TrackQuery, track: Track): Boolean {
+        val queryArtists = query.artists
+            .flatMap { it.split(Regex("""\s*[,&/+]\s*|\s+(?:feat\.?|ft\.?|featuring|and)\s+""", RegexOption.IGNORE_CASE)) }
+            .map { normalizeWords(TrackMatcher.foldText(it)) }
+            .filter { it.isNotEmpty() }
+        if (queryArtists.isEmpty()) return false
+        val uploader = normalizeWords(TrackMatcher.foldText(track.catalog.artist))
+        val metadata = normalizeWords(TrackMatcher.foldText(track.metadataArtist.orEmpty()))
+        val title = normalizeWords(TrackMatcher.foldText(track.catalog.title))
+        return queryArtists.any { artist ->
+            containsPhrase(uploader, artist) || containsPhrase(metadata, artist) || containsPhrase(title, artist)
+        }
+    }
+
+    private fun containsPhrase(text: String, phrase: String): Boolean =
+        text == phrase || text.startsWith("$phrase ") || text.endsWith(" $phrase") || text.contains(" $phrase ")
+
+    private fun candidateTitleVariants(rawTitle: String): List<String> {
+        val folded = TrackMatcher.foldText(rawTitle)
+        val pieces = LinkedHashSet<String>()
+        for (part in folded.split(Regex("""\s*[|｜]\s*"""))) {
+            pieces += part
+            pieces += part.split(Regex("""\s+[-–—]\s+|(?<=[)\]])\s*[-–—]\s*"""))
+        }
+        return pieces.map { cleanTitleText(it) }.filter { it.isNotEmpty() }.distinct()
+    }
+
+    private fun cleanTitleText(raw: String): String {
+        var cleaned = TrackMatcher.foldText(raw)
+        cleaned = cleaned.replace(Regex("""[\(\[（【][^)\]）】]*[)\]）】]"""), " ")
+        cleaned = cleaned.replace(Regex("""\s*[|｜].*$"""), " ")
+        cleaned = cleaned.replace(Regex("""\s+[-–—]\s+.*$"""), " ")
+        return normalizeWords(TrackMatcher.core(cleaned))
+    }
+
+    private fun normalizeWords(text: String): String =
+        text.split(Regex("""[^\p{L}\p{N}]+"""))
+            .filter { it.isNotEmpty() && it !in StopWords }
+            .joinToString(" ")
+
+    private fun versionMarkers(text: String): Set<Int> =
+        VersionPatterns.mapIndexedNotNull { index, pattern -> index.takeIf { pattern.containsMatchIn(text) } }.toSet()
+
+    // reuploads often differ from the official audio by an intro/outro; still reject lengths over 90s apart
+    private fun reuploadDurationScore(wantMs: Long?, haveMs: Long?): Float {
+        if (wantMs == null || haveMs == null || wantMs <= 0L || haveMs <= 0L) return 0.65f
+        val diffSec = abs(wantMs - haveMs) / 1000.0
+        if (diffSec <= 2.5) return 1f
+        if (diffSec >= 90.0) return 0f
+        val shifted = diffSec - 2.5
+        return exp(-(shifted * shifted) / (2.0 * 25.0 * 25.0)).toFloat()
+    }
+
+    private fun confidenceFor(query: TrackQuery, track: Track): Float {
+        val exact = TrackMatcher.score(query, track.catalog)
+        if (exact >= MatchThreshold) return exact
+        return reuploadScore(query, track).takeIf { it > 0f } ?: exact
     }
 
     fun searchCatalog(query: String): List<CatalogTrack> {
@@ -184,7 +300,7 @@ class SoundCloudModule : SourceModule {
             artist = details.catalog.artist,
             album = details.catalog.album,
             durationMs = details.catalog.durationMs,
-            confidence = TrackMatcher.score(query, details.catalog),
+            confidence = confidenceFor(query, details),
         )
 
         if (transcoding.requiresWidevine) {
@@ -441,18 +557,20 @@ class SoundCloudModule : SourceModule {
         if (string("policy").equals("SNIP", ignoreCase = true)) return null
         val transcodings = ((this["media"] as? JsonObject)?.get("transcodings") as? JsonArray).orEmpty()
             .mapNotNull { (it as? JsonObject)?.toTranscoding() }
+        val metadata = this["publisher_metadata"] as? JsonObject
         return Track(
             catalog = CatalogTrack(
                 id = id,
                 title = title,
                 artist = (this["user"] as? JsonObject)?.string("username").orEmpty(),
-                album = (this["publisher_metadata"] as? JsonObject)?.string("album_title")?.takeIf { it.isNotBlank() },
+                album = metadata?.string("album_title")?.takeIf { it.isNotBlank() },
                 durationMs = string("duration")?.toLongOrNull(),
-                isrc = (string("isrc") ?: (this["publisher_metadata"] as? JsonObject)?.string("isrc"))?.takeIf { it.isNotBlank() },
+                isrc = (string("isrc") ?: metadata?.string("isrc"))?.takeIf { it.isNotBlank() },
                 thumbnailUrl = string("artwork_url")?.replace("-large.", "-t500x500."),
             ),
             transcodings = transcodings,
             trackAuthorization = string("track_authorization")?.takeIf { it.isNotBlank() },
+            metadataArtist = metadata?.string("artist")?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -477,7 +595,10 @@ class SoundCloudModule : SourceModule {
         val catalog: CatalogTrack,
         val transcodings: List<Transcoding>,
         val trackAuthorization: String?,
+        val metadataArtist: String? = null,
     )
+
+    internal class RankedMatch(val track: Track, val score: Float)
 
     internal class Transcoding(
         val url: String,
@@ -523,6 +644,18 @@ class SoundCloudModule : SourceModule {
         private const val SearchLimit = 20
         private const val MaxAssetScripts = 6
         private const val MissMemoryMs = 30L * 60 * 1000
+        private const val MatchThreshold = 0.68f
+        private const val MinReuploadTitle = 0.72f
+        private val StopWords = setOf("the", "and", "a", "an")
+        private val VersionWords = listOf(
+            "remix", "rmx", "live", "acoustic", "instrumental", "karaoke", "sped up", "speed up", "slowed",
+            "nightcore", "demo", "cover", "edit", "mix", "version", "unplugged", "orchestral", "piano",
+            "acapella", "a cappella", "mashup", "reverb", "8d", "lofi", "lo-fi", "stripped", "commentary",
+            "interview", "intro", "outro", "skit", "extended", "radio edit", "remake", "beat", "new jazz",
+        )
+        private val VersionPatterns = VersionWords.map { word ->
+            Regex("""(?<![\p{L}\p{N}])${Regex.escape(word)}(?![\p{L}\p{N}])""")
+        }
         private const val ClientIdFailure = "SoundCloud's client id couldn't be read"
         private const val RateLimitFailure = "SoundCloud is rate-limiting us. Try again in a minute."
         private val PreferredPresets = listOf("aac_160k", "aac_96k", "abr_sq")
