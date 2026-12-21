@@ -161,8 +161,8 @@ class SoundCloudImportTest {
             SoundCloudLink.withClientId("https://api-v2.soundcloud.com/me?client_id=old&limit=1", "new"),
         )
         assertEquals(
-            "https://api-v2.soundcloud.com/me?client_id=a%20b",
-            SoundCloudLink.withClientId("https://api-v2.soundcloud.com/me?client_id=old", "a b"),
+            "https://api-v2.soundcloud.com/me?client_id=a%2Fb",
+            SoundCloudLink.withClientId("https://api-v2.soundcloud.com/me?client_id=old", "a/b"),
         )
     }
 
