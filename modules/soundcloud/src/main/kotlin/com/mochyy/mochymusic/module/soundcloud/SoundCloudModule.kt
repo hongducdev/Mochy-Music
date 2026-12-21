@@ -105,6 +105,16 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
     @Volatile
     private var oauthTokenMemory: String? = null
 
+    // a token captured from the sign-in webview waits here until verifyAccount() confirms it on an IO thread
+    @Volatile
+    private var pendingOAuthToken: String? = null
+
+    @Volatile
+    private var pendingDataDome: String? = null
+
+    @Volatile
+    private var dataDomeMemory: String? = null
+
     private val selected = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, Track>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Track>?) = size > 128
     })
@@ -112,6 +122,9 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
     override fun attach(host: ModuleHost) {
         this.host = host
         oauthTokenMemory = null
+        pendingOAuthToken = null
+        pendingDataDome = null
+        dataDomeMemory = null
         shareUrls.clear()
     }
 
@@ -1049,7 +1062,7 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         val key = name.trim().lowercase()
         val pairs = when (key) {
             "oauth_token", "auth_token" -> listOf(key to value)
-            "cookie", "cookies", "set-cookie", "set-cookie2" -> parseCookiePairs(value)
+            "cookie", "cookies", "set-cookie", "set-cookie2", "x-set-cookie" -> parseCookiePairs(value)
             else -> emptyList()
         }
         val raw = pairs.firstOrNull { it.first.equals("oauth_token", ignoreCase = true) }?.second
@@ -1058,6 +1071,38 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         val decoded = decodeCookieValue(raw).trim().removeSurrounding("\"")
         return decoded.takeIf { it.isNotEmpty() }
     }
+
+    internal fun validSessionToken(raw: String?): String? {
+        val token = raw?.removeSurrounding("\"") ?: return null
+        if (token.length !in 20..4096) return null
+        if (!token.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' || it == '.' }) return null
+        return token
+    }
+
+    private fun extractDataDome(name: String, value: String): String? {
+        val key = name.trim().lowercase()
+        val raw = when (key) {
+            "datadome" -> value
+            "cookie", "cookies", "set-cookie", "set-cookie2", "x-set-cookie" ->
+                parseCookiePairs(value).firstOrNull { it.first.equals("datadome", ignoreCase = true) }?.second
+            else -> null
+        } ?: return null
+        val decoded = decodeCookieValue(raw).trim().removeSurrounding("\"")
+        return decoded.takeIf(::validDataDome)
+    }
+
+    private fun dataDomeFromResponse(headers: Map<String, String>): String? {
+        val raw = headers.entries
+            .filter { (key, _) -> key.equals("x-set-cookie", ignoreCase = true) || key.equals("set-cookie", ignoreCase = true) }
+            .map { it.value }
+            .firstOrNull { DataDomeCookieRegex.containsMatchIn(it) } ?: return null
+        val match = DataDomeCookieRegex.find(raw) ?: return null
+        val decoded = decodeCookieValue(match.groupValues[1]).trim().removeSurrounding("\"")
+        return decoded.takeIf(::validDataDome)
+    }
+
+    private fun validDataDome(value: String): Boolean =
+        value.length in 8..4096 && value.all { it.code in 0x21..0x7e }
 
     private fun parseCookiePairs(header: String): List<Pair<String, String>> =
         header.split(';').mapNotNull { part ->
@@ -1070,7 +1115,7 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         }
 
     private fun decodeCookieValue(raw: String): String =
-        runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrElse { raw }
+        runCatching { URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8") }.getOrElse { raw }
 
     private fun isSoundCloudUrl(raw: String): Boolean {
         if (raw.isBlank()) return true
@@ -1323,8 +1368,9 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
                     ),
                 )
             } catch (e: Exception) {
-                return ApiResult.Failure("SoundCloud didn't answer")
+                return ApiResult.Failure("SoundCloud didn't answer: ${exceptionSummary(e)}")
             }
+            rememberDataDome(response.headers)
             when (response.code) {
                 in 200..299 -> return ApiResult.Ok(response.text)
                 401, 403 -> {
@@ -1346,8 +1392,54 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         }
     }
 
-    private fun apiHeadersFor(token: String?): Map<String, String> =
-        if (token.isNullOrBlank()) apiHeadersBase else apiHeadersBase + mapOf("Authorization" to "OAuth $token")
+    private fun apiHeadersFor(token: String?): Map<String, String> {
+        val headers = LinkedHashMap(apiHeadersBase)
+        if (!token.isNullOrBlank()) headers["Authorization"] = "OAuth $token"
+        currentDataDome()?.let { dataDome ->
+            headers["X-DataDome-ClientId"] = dataDome
+            headers["Cookie"] = "datadome=$dataDome"
+        }
+        return headers
+    }
+
+    private fun exceptionSummary(error: Exception): String {
+        val name = error.javaClass.simpleName.ifBlank { error.javaClass.name }
+        val message = error.message.orEmpty().replace(Regex("\\s+"), " ").trim().take(160)
+        if (message.isEmpty()) return name
+        val safe = redactSecrets(message)
+        return "$name: $safe"
+    }
+
+    private fun redactSecrets(text: String): String {
+        val secrets = listOfNotNull(oauthToken, pendingOAuthToken, currentDataDome())
+            .filter { it.length >= 8 }
+            .flatMap { secret ->
+                listOf(secret, runCatching { URLEncoder.encode(secret, "UTF-8") }.getOrDefault(secret))
+            }
+            .distinct()
+        return secrets.fold(text) { out, secret -> out.replace(secret, "[redacted]") }
+    }
+
+    private fun currentDataDome(): String? =
+        pendingDataDome?.takeIf { it.isNotBlank() }
+            ?: dataDomeMemory?.takeIf { it.isNotBlank() }
+            ?: host.storage.get(KeyDataDome)?.takeIf { it.isNotBlank() }?.also { dataDomeMemory = it }
+
+    private fun rememberDataDome(headers: Map<String, String>) {
+        val dataDome = dataDomeFromResponse(headers) ?: return
+        if (pendingOAuthToken != null) {
+            pendingDataDome = dataDome
+        } else {
+            dataDomeMemory = dataDome
+            host.storage.set(KeyDataDome, dataDome)
+        }
+    }
+
+    private fun clearProvisional() {
+        pendingOAuthToken = null
+        pendingDataDome = null
+        dataDomeMemory = host.storage.get(KeyDataDome)?.takeIf { it.isNotBlank() }
+    }
 
     internal val oauthToken: String?
         get() = oauthTokenMemory ?: host.storage.get(KeyOAuthToken)?.takeIf { it.isNotBlank() }?.also { oauthTokenMemory = it }
@@ -1413,30 +1505,31 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         )
     }
 
+    // called from the webview's UI thread: only validate and stash the cookie; verifyAccount does the network check on IO
     override fun onSignInHeader(name: String, value: String, url: String): Boolean {
-        val token = extractSessionToken(name, value) ?: return false
         if (!isSoundCloudUrl(url)) return false
-        if (token == oauthToken && accountState() is AccountState.SignedIn) return true
-        val result = apiGetWithToken(
-            { id -> queryUrl(MeUrl, listOf("client_id" to id)) },
-            token = token,
-            markExpiredOn401 = false,
-        )
-        if (result !is ApiResult.Ok) {
-            host.log("SoundCloud sign-in check failed: ${(result as? ApiResult.Failure)?.reason ?: "no answer"}")
-            return false
+        val token = validSessionToken(extractSessionToken(name, value)) ?: return false
+        val dataDome = extractDataDome(name, value)
+        if (token == oauthToken && accountState() is AccountState.SignedIn) {
+            return true
         }
-        val me = parseJsonObject(result.text) ?: return false
-        if (me.string("id") == null && me.string("username") == null) return false
-        saveProfile(me)
-        oauthTokenMemory = token
-        host.storage.set(KeyOAuthToken, token)
-        host.storage.set(KeyExpired, null)
+        if (token != pendingOAuthToken) {
+            pendingOAuthToken = token
+            pendingDataDome = dataDome
+        } else if (dataDome != null) {
+            pendingDataDome = dataDome
+        }
         return true
     }
 
     override suspend fun verifyAccount(): AccountState {
-        val token = oauthToken ?: return AccountState.SignedOut
+        val pending = pendingOAuthToken
+        val provisional = pending != null
+        val token = pending ?: oauthToken ?: return AccountState.SignedOut
+        if (provisional && validSessionToken(token) == null) {
+            clearProvisional()
+            return AccountState.SignedOut
+        }
         val result = apiGetWithToken(
             { id -> queryUrl(MeUrl, listOf("client_id" to id)) },
             token = token,
@@ -1446,27 +1539,50 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
             is ApiResult.Ok -> {
                 val me = parseJsonObject(result.text)
                 if (me == null || (me.string("id") == null && me.string("username") == null)) {
+                    if (provisional) {
+                        clearProvisional()
+                        return AccountState.SignedOut
+                    }
                     val reason = "SoundCloud's account answer was unreadable"
                     host.storage.set(KeyExpired, reason)
                     return AccountState.Expired(reason)
                 }
                 saveProfile(me)
+                oauthTokenMemory = token
+                host.storage.set(KeyOAuthToken, token)
+                val dataDome = pendingDataDome ?: dataDomeMemory
+                if (!dataDome.isNullOrBlank()) {
+                    dataDomeMemory = dataDome
+                    host.storage.set(KeyDataDome, dataDome)
+                }
+                pendingOAuthToken = null
+                pendingDataDome = null
                 host.storage.set(KeyExpired, null)
+                host.log("SoundCloud account verified")
                 return AccountState.SignedIn(host.storage.get(KeyAccountLabel)?.takeIf { it.isNotBlank() } ?: "SoundCloud")
             }
             is ApiResult.Failure -> {
                 if (result.code == 401 || result.code == 403) {
-                    host.storage.set(KeyExpired, ExpiredMessage)
+                    if (provisional) {
+                        clearProvisional()
+                        host.log("SoundCloud sign-in token rejected: HTTP ${result.code}")
+                        return AccountState.SignedOut
+                    }
+                    expireAccount()
                     return AccountState.Expired(ExpiredMessage)
                 }
+                if (provisional) clearProvisional()
                 host.log("SoundCloud account check failed: ${result.reason}")
-                return accountState()
+                return if (provisional) AccountState.SignedOut else accountState()
             }
         }
     }
 
     override fun signOut() {
         oauthTokenMemory = null
+        pendingOAuthToken = null
+        pendingDataDome = null
+        dataDomeMemory = null
         AccountStorageKeys.forEach { host.storage.set(it, null) }
         shareUrls.clear()
     }
@@ -1664,6 +1780,7 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         private const val ClientIdKey = "client_id"
         private const val ApplicationIdKey = "client_application_id"
         private const val KeyOAuthToken = "oauth_token"
+        private const val KeyDataDome = "datadome"
         private const val KeyExpired = "account_expired"
         private const val KeyUserId = "user_id"
         private const val KeyAccountLabel = "account_label"
@@ -1673,7 +1790,7 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         private const val KeyProfileUrl = "profile_url"
         private const val KeyLikesCount = "likes_count"
         private val AccountStorageKeys = listOf(
-            KeyOAuthToken, KeyExpired, KeyUserId, KeyAccountLabel, KeyProfileName,
+            KeyOAuthToken, KeyDataDome, KeyExpired, KeyUserId, KeyAccountLabel, KeyProfileName,
             KeyProfileHandle, KeyProfileAvatar, KeyProfileUrl, KeyLikesCount,
         )
         private const val ExpiredMessage = "SoundCloud signed this session out. Sign in again."
@@ -1704,7 +1821,14 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         private const val BrowserUserAgent =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
         private val pageHeaders = mapOf("User-Agent" to BrowserUserAgent)
-        private val apiHeadersBase = mapOf("User-Agent" to BrowserUserAgent, "Accept" to "application/json")
+        private val apiHeadersBase = mapOf(
+            "User-Agent" to BrowserUserAgent,
+            "Accept" to "application/json",
+            "Origin" to "https://soundcloud.com",
+            "Referer" to "https://soundcloud.com/",
+            "Accept-Language" to "en-US,en;q=0.9",
+        )
+        private val DataDomeCookieRegex = Regex("""(?:^|[;,\s])datadome\s*=\s*([^;,\s]+)""", RegexOption.IGNORE_CASE)
         private val ClientIdRegex = Regex("""(?:client_?id["']?\s*[:=]\s*["']?)([A-Za-z0-9]{20,40})""", RegexOption.IGNORE_CASE)
         private val ApplicationIdRegex = Regex("""client_application_id\s*[:=]\s*["']?(\d+)""", RegexOption.IGNORE_CASE)
         private val ScriptUrlRegex = Regex("""(?:https:)?//a-v2\.sndcdn\.com/assets/[^"'\s]+\.js""")
