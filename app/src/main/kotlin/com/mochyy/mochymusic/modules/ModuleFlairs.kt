@@ -8,7 +8,7 @@ import com.mochyy.mochymusic.module.ModuleIdentity
 enum class FlairTone { Green, Amber, Red, Blue, Pink, Neutral }
 
 /** the facts mochy can tell on its own, each drawn with its own words from the strings */
-enum class FlairKind { Update, Official, Community, Preinstalled, BuiltIn, SignIn, SignInAgain, Lossless }
+enum class FlairKind { Update, Official, Community, Preinstalled, BuiltIn, SignIn, SignInAgain, Lossless, Stream, Account }
 
 sealed interface ModuleFlair {
     val tone: FlairTone
@@ -30,7 +30,8 @@ object ModuleFlairs {
             AccountState.SignedOut -> if (entry.module.signIn != null) add(ModuleFlair.Known(FlairKind.SignIn, FlairTone.Amber))
             is AccountState.SignedIn -> Unit
         }
-        (entry.module as? ModuleIdentity)?.flairs.orEmpty().forEach { add(own(it)) }
+        val builtIn = entry.origin == ModuleOrigin.BuiltIn
+        (entry.module as? ModuleIdentity)?.flairs.orEmpty().forEach { add(if (builtIn) builtInOwn(it) else own(it)) }
         if (playsLossless(entry)) add(ModuleFlair.Known(FlairKind.Lossless, FlairTone.Blue))
         trustOf(entry.origin)?.let(::add)
     }.distinctBy { (it as? ModuleFlair.Known)?.kind ?: (it as ModuleFlair.Own).text.lowercase() }.take(MaxShown)
@@ -39,6 +40,13 @@ object ModuleFlairs {
     fun ofTags(tags: List<String>): List<ModuleFlair> = tags.map(::own).take(MaxShown)
 
     fun own(text: String): ModuleFlair.Own = ModuleFlair.Own(text.trim(), toneOf(text))
+
+    // built-in modules' feature words come from the localized strings; pack, web and local flairs stay as their manifest wrote them
+    private fun builtInOwn(text: String): ModuleFlair = when (text.trim().lowercase()) {
+        "stream" -> ModuleFlair.Known(FlairKind.Stream, FlairTone.Neutral)
+        "account" -> ModuleFlair.Known(FlairKind.Account, FlairTone.Neutral)
+        else -> own(text)
+    }
 
     private fun toneOf(text: String): FlairTone {
         val word = text.trim().lowercase()

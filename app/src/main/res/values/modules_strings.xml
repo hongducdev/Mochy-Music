@@ -363,6 +363,8 @@
     <string name="flair_sign_in">Sign in</string>
     <string name="flair_sign_in_again">Sign in again</string>
     <string name="flair_lossless">Lossless</string>
+    <string name="flair_stream">Stream</string>
+    <string name="flair_account">Account</string>
 
     <!-- module categories, the shelves in Module Manager -->
     <string name="module_category_looks">Looks</string>
