@@ -1,0 +1,23 @@
+{
+  "collection": [
+    {
+      "created_at": "2026-12-01T10:00:00Z",
+      "track": {
+        "id": 610000001,
+        "title": "Eastside",
+        "user": {"username": "benny blanco"},
+        "duration": 173000,
+        "streamable": true,
+        "policy": "ALLOW",
+        "permalink_url": "https://soundcloud.com/benny-blanco/eastside",
+        "artwork_url": "https://i1.sndcdn.com/artworks-610-large.jpg",
+        "media": {
+          "transcodings": [
+            {"url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:610000001/aac160/hls", "preset": "aac_160k", "snipped": false, "format": {"protocol": "hls"}}
+          ]
+        }
+      }
+    }
+  ],
+  "next_href": "https://api-v2.soundcloud.com/users/1001/track_likes?offset=2026-12-05T10%3A00%3A00.000Z%2Cuser-track-likes%2C000-1&limit=200"
+}
