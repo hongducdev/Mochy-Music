@@ -1,0 +1,59 @@
+{
+  "collection": [
+    {
+      "id": 2447852226,
+      "kind": "track",
+      "title": "Eastside",
+      "user": {"username": "Nine Vicious Vault"},
+      "artwork_url": "https://i1.sndcdn.com/artworks-drm-large.jpg",
+      "duration": 137346,
+      "streamable": true,
+      "policy": "ALLOW",
+      "publisher_metadata": {"album_title": "Decarnin Files", "isrc": "QZTGW2608322"},
+      "track_authorization": "drm-token-2447852226",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2447852226/cbc/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "cbc-encrypted-hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+          },
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2447852226/aac160/ctr",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "ctr-encrypted-hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+          },
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2447852226/aac96/ctr",
+            "preset": "aac_96k",
+            "snipped": false,
+            "format": {"protocol": "ctr-encrypted-hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+          }
+        ]
+      }
+    },
+    {
+      "id": 999000111,
+      "kind": "track",
+      "title": "FairPlay Only",
+      "user": {"username": "Protected Label"},
+      "duration": 120000,
+      "streamable": true,
+      "policy": "ALLOW",
+      "publisher_metadata": {"album_title": "FairPlay Only"},
+      "track_authorization": "fairplay-token",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:999000111/aac160/cbc",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "cbc-encrypted-hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+          }
+        ]
+      }
+    }
+  ]
+}

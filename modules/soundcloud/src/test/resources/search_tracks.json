@@ -1,0 +1,130 @@
+{
+  "collection": [
+    {
+      "id": 470261487,
+      "kind": "track",
+      "title": "Eastside",
+      "user": {"username": "benny blanco"},
+      "artwork_url": "https://i1.sndcdn.com/artworks-snip-large.jpg",
+      "duration": 30000,
+      "streamable": true,
+      "policy": "SNIP",
+      "publisher_metadata": {"album_title": "Eastside"},
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:470261487/preview/hls",
+            "preset": "mp3_1_0",
+            "snipped": true,
+            "format": {"protocol": "hls", "mime_type": "audio/mpeg"}
+          }
+        ]
+      },
+      "track_authorization": "snip-token"
+    },
+    {
+      "id": 550305384,
+      "kind": "track",
+      "title": "Eastside (disco lines flip)",
+      "user": {"username": "MugaTunes"},
+      "artwork_url": "https://i1.sndcdn.com/artworks-OSLCKXUBbd7KofK5-s7z86g-large.jpg",
+      "duration": 235246,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:550305384/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+          },
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:550305384/aac96/hls",
+            "preset": "aac_96k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+          },
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:550305384/abrsq/hls",
+            "preset": "abr_sq",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mpegurl"}
+          }
+        ]
+      },
+      "track_authorization": "token-550305384"
+    },
+    {
+      "id": 333333333,
+      "kind": "track",
+      "title": "Blocked Song",
+      "user": {"username": "blocked"},
+      "duration": 180000,
+      "streamable": false,
+      "policy": "ALLOW",
+      "media": {"transcodings": []}
+    },
+    {
+      "id": 610000001,
+      "kind": "track",
+      "title": "Eastside",
+      "user": {"username": "benny blanco"},
+      "artwork_url": "https://i1.sndcdn.com/artworks-eastside-large.jpg",
+      "duration": 173000,
+      "streamable": true,
+      "policy": "ALLOW",
+      "isrc": "USUM71809132",
+      "publisher_metadata": {"album_title": "Eastside", "artist": "benny blanco, Halsey, Khalid"},
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:610000001/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+          },
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:610000001/aac96/hls",
+            "preset": "aac_96k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+          },
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:610000001/abrsq/hls",
+            "preset": "abr_sq",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mpegurl"}
+          }
+        ]
+      },
+      "track_authorization": "auth-token-123"
+    },
+    {
+      "id": 620000002,
+      "kind": "track",
+      "title": "96 Only",
+      "user": {"username": "Low Bitrate"},
+      "duration": 200000,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:620000002/aac96/hls",
+            "preset": "aac_96k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+          },
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:620000002/abrsq/hls",
+            "preset": "abr_sq",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mpegurl"}
+          }
+        ]
+      },
+      "track_authorization": "token-620000002"
+    }
+  ]
+}

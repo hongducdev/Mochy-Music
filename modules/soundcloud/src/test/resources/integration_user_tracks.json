@@ -1,0 +1,18 @@
+{
+  "collection": [
+    {
+      "id": 810001,
+      "title": "Artist Track One",
+      "user": {"username": "Nine Vicious"},
+      "duration": 140000,
+      "streamable": true,
+      "policy": "ALLOW",
+      "permalink_url": "https://soundcloud.com/ninesomnia/artist-track-one",
+      "media": {
+        "transcodings": [
+          {"url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:810001/aac160/hls", "preset": "aac_160k", "snipped": false, "format": {"protocol": "hls"}}
+        ]
+      }
+    }
+  ]
+}

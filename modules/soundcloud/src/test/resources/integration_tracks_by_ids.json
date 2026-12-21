@@ -1,0 +1,18 @@
+[
+  {
+    "id": 550305384,
+    "kind": "track",
+    "title": "Eastside (disco lines flip)",
+    "user": {"username": "MugaTunes"},
+    "duration": 235246,
+    "streamable": true,
+    "policy": "ALLOW",
+    "permalink_url": "https://soundcloud.com/mugatunes-vip/eastside-flip",
+    "artwork_url": "https://i1.sndcdn.com/artworks-550-large.jpg",
+    "media": {
+      "transcodings": [
+        {"url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:550305384/aac160/hls", "preset": "aac_160k", "snipped": false, "format": {"protocol": "hls"}}
+      ]
+    }
+  }
+]

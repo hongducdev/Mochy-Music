@@ -8,6 +8,7 @@ import com.mochyy.mochymusic.module.AccountState
 import com.mochyy.mochymusic.module.ModuleFeature
 import com.mochyy.mochymusic.module.ServiceIds
 import com.mochyy.mochymusic.module.monochrome.MonochromeModule
+import com.mochyy.mochymusic.module.soundcloud.SoundCloudModule
 import com.mochyy.mochymusic.modules.ModuleEntry
 import com.mochyy.mochymusic.modules.SourceModules
 
@@ -188,6 +189,8 @@ object SlotRows {
         ServiceIds.SPOTIFY -> R.drawable.provider_spotify
         ServiceIds.NAVIDROME -> R.drawable.provider_navidrome
         MonochromeModule.Id -> R.drawable.provider_monochrome
+        SoundCloudModule.Id -> R.drawable.provider_soundcloud
+
         SourceModules.YouTubeId -> R.drawable.provider_youtube_music
         else -> null
     }

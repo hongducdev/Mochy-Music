@@ -20,6 +20,7 @@ import com.mochyy.mochymusic.module.SourceStream
 import com.mochyy.mochymusic.module.StreamFormat
 import com.mochyy.mochymusic.module.TrackQuery
 import com.mochyy.mochymusic.module.monochrome.MonochromeModule
+import com.mochyy.mochymusic.module.soundcloud.SoundCloudModule
 import com.mochyy.mochymusic.modules.graph.AppRoutes
 import com.mochyy.mochymusic.modules.graph.ProviderStats
 import com.mochyy.mochymusic.modules.graph.Slot
@@ -107,9 +108,11 @@ class SourceModules @Inject constructor(
         return current.map { if (it in shown && reordered.isNotEmpty()) reordered.removeFirst() else it } + reordered
     }
 
-    /** whether [id] can play anything now: catalog backend when a pack is active, a module when on and signed in, and a module that can't even answer is passed over */
+    /** whether [id] can play anything now: catalog backend when a pack is active, a module when on and signed in (SoundCloud also streams anonymously), and a module that can't even answer is passed over */
     fun isUsable(id: String): Boolean = isEnabled(id) &&
-        ((id == YouTubeId && CatalogBackend.isAvailable.value) || runCatching { module(id)?.accountState() }.getOrNull() is AccountState.SignedIn)
+        ((id == YouTubeId && CatalogBackend.isAvailable.value) ||
+            id == SoundCloudModule.Id ||
+            runCatching { module(id)?.accountState() }.getOrNull() is AccountState.SignedIn)
 
     /** whether [id] can play now and isn't paused in the app graph's stream stack */
     fun isUsableForStream(id: String): Boolean = isUsable(id) && !AppRoutes.isPaused(Slot.Stream, id)
@@ -123,7 +126,7 @@ class SourceModules @Inject constructor(
         if (!AppRoutes.isLive(Slot.Stream)) return emptyList()
         return entries.value.mapNotNull { entry ->
             val source = entry.module
-            val catalog = source is MonochromeModule || source is JioSaavnModule || (source is WebModule && source.manifest.playsSongs)
+            val catalog = source is MonochromeModule || source is JioSaavnModule || source is SoundCloudModule || (source is WebModule && source.manifest.playsSongs)
             if (entry.enabled && catalog && !AppRoutes.isPaused(Slot.Search, entry.id) &&
                 !AppRoutes.isPaused(Slot.Stream, entry.id)) entry.id to source.info.name else null
         }
@@ -146,6 +149,7 @@ class SourceModules @Inject constructor(
             is WebModule -> return source.search(query, playbackPicks(id, source), page)
             is MonochromeModule -> source.searchCatalog(query)
             is JioSaavnModule -> source.searchCatalog(query)
+            is SoundCloudModule -> source.searchCatalog(query)
             else -> return emptyList()
         }
         return tracks.map { ProviderRow(it, if (source is MonochromeModule) "FLAC" else "AAC", null, null, false) }
@@ -164,6 +168,8 @@ class SourceModules @Inject constructor(
                 is MonochromeModule -> source.catalogStream(CatalogTrack(row, track.title, track.artists.joinToString(),
                     track.album, track.durationMs, track.isrc), track)
                 is JioSaavnModule -> source.catalogStream(row, track, picks)
+                is SoundCloudModule -> source.catalogStream(row, track, picks)
+
                 else -> null
             }
         }

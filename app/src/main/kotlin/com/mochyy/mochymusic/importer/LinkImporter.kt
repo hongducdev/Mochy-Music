@@ -115,9 +115,16 @@ object LinkImporter {
             LinkSource.TIDAL -> fetchTidal(resolved)
             LinkSource.DEEZER -> fetchDeezer(resolved)
             LinkSource.YOUTUBE -> fetchYouTube(resolved)
-            LinkSource.SOUNDCLOUD -> SoundCloudLink.fetch(resolved)
+            LinkSource.SOUNDCLOUD -> fetchSoundCloud(resolved)
             null -> throw LinkImportException(App.string(R.string.s3_link_paste_supported))
         }
+    }
+
+    private suspend fun fetchSoundCloud(url: String): ParsedImport {
+        ServiceIntegrationBackend.resolveLink(ServiceIds.SOUNDCLOUD, url)?.takeIf { it.tracks.isNotEmpty() }?.let { resolved ->
+            return resolved.toParsedImport(ImportSource.SOUNDCLOUD)
+        }
+        return SoundCloudLink.fetch(url)
     }
 
     private fun kindName(type: String): String = runCatching {

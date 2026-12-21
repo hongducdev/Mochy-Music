@@ -1,0 +1,9 @@
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,AAAAa3Bzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAAEsSEEYatl41El6NirLWdbnCNyAaC2J1eWRybWtleW9zIiQ4MTMwNWQzMS0wMTg0LTRiYjktOWM2Yy1mYzJhNDJiNGVlZmRI49yVmwY=",IV=0x461ab65e35125e8d8ab2d675b9c23720,KEYID=0x461ab65e35125e8d8ab2d675b9c23720,KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",KEYFORMATVERSIONS="1"
+#EXT-X-KEY:METHOD=SAMPLE-AES-CTR,URI="data:text/plain;charset=UTF-16;base64,AAAA",KEYID=0x461ab65e35125e8d8ab2d675b9c23720,KEYFORMAT="com.microsoft.playready",KEYFORMATVERSIONS="1"
+#EXT-X-MAP:URI="https://playback.media-streaming.soundcloud.cloud/cenc/test/aac_160k/init.mp4?expires=1"
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXTINF:10.008,
+https://playback.media-streaming.soundcloud.cloud/cenc/test/aac_160k/data000.m4s?expires=1
+#EXT-X-ENDLIST

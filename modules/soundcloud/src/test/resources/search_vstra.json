@@ -1,0 +1,113 @@
+{
+  "collection": [
+    {
+      "id": 2230398959,
+      "kind": "track",
+      "title": "Hôn Vào Đây Đi (feat. Hairan & antransax)",
+      "user": {"username": "VSTRA"},
+      "duration": 30000,
+      "streamable": true,
+      "policy": "SNIP",
+      "publisher_metadata": {"artist": "VSTRA, Tyronee"},
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2230398959/preview/hls",
+            "preset": "mp3_1_0",
+            "snipped": true,
+            "format": {"protocol": "hls", "mime_type": "audio/mpeg"}
+          }
+        ]
+      },
+      "track_authorization": "snip-token"
+    },
+    {
+      "id": 2293879730,
+      "kind": "track",
+      "title": "『Remix』 Hôn Vào Đây Đi - VSTRA",
+      "user": {"username": "Kanichi 水"},
+      "duration": 176332,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2293879730/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4"}
+          }
+        ]
+      },
+      "track_authorization": "remix-token"
+    },
+    {
+      "id": 900000001,
+      "kind": "track",
+      "title": "Một Bài Hát Khác - VSTRA",
+      "user": {"username": "Other Upload"},
+      "duration": 176332,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:900000001/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4"}
+          }
+        ]
+      },
+      "track_authorization": "wrong-token"
+    },
+    {
+      "id": 2236761665,
+      "kind": "track",
+      "title": "hôn vào đây đi - vstra",
+      "user": {"username": "Bycelane"},
+      "artwork_url": "https://i1.sndcdn.com/artworks-vstra-large.jpg",
+      "duration": 176332,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2236761665/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+          },
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2236761665/aac96/hls",
+            "preset": "aac_96k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+          }
+        ]
+      },
+      "track_authorization": "vstra-token"
+    },
+    {
+      "id": 2245036865,
+      "kind": "track",
+      "title": "Hôn Vào Đây Đi New Jazz",
+      "user": {"username": "Lonely Loop"},
+      "duration": 221173,
+      "streamable": true,
+      "policy": "ALLOW",
+      "publisher_metadata": {"artist": "Lonely Loop, KhoaLe"},
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:2245036865/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4"}
+          }
+        ]
+      },
+      "track_authorization": "jazz-token"
+    }
+  ]
+}

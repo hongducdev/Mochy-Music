@@ -1,0 +1,37 @@
+{
+  "id": 9001,
+  "kind": "playlist",
+  "title": "Chill Mix",
+  "description": "A calm mix",
+  "track_count": 3,
+  "user": {"id": 1001, "username": "testuser", "permalink_url": "https://soundcloud.com/testuser"},
+  "artwork_url": "https://i1.sndcdn.com/artworks-9001-large.jpg",
+  "permalink_url": "https://soundcloud.com/testuser/sets/chill",
+  "tracks": [
+    {
+      "id": 610000001,
+      "title": "Eastside",
+      "user": {"username": "benny blanco"},
+      "duration": 173000,
+      "streamable": true,
+      "policy": "ALLOW",
+      "permalink_url": "https://soundcloud.com/benny-blanco/eastside",
+      "publisher_metadata": {"artist": "benny blanco, Halsey, Khalid", "album_title": "Eastside"},
+      "media": {
+        "transcodings": [
+          {"url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:610000001/aac160/hls", "preset": "aac_160k", "snipped": false, "format": {"protocol": "hls"}}
+        ]
+      }
+    },
+    550305384,
+    {
+      "id": 470261487,
+      "title": "Preview Song",
+      "user": {"username": "preview"},
+      "duration": 30000,
+      "streamable": true,
+      "policy": "SNIP",
+      "media": {"transcodings": []}
+    }
+  ]
+}

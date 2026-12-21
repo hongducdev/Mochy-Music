@@ -1,0 +1,17 @@
+{
+  "id": 610000001,
+  "kind": "track",
+  "title": "Eastside",
+  "user": {"username": "benny blanco"},
+  "duration": 173000,
+  "streamable": true,
+  "policy": "ALLOW",
+  "permalink_url": "https://soundcloud.com/benny-blanco/eastside",
+  "artwork_url": "https://i1.sndcdn.com/artworks-610-large.jpg",
+  "publisher_metadata": {"artist": "benny blanco, Halsey, Khalid", "album_title": "Eastside", "isrc": "USUM71809132"},
+  "media": {
+    "transcodings": [
+      {"url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:610000001/aac160/hls", "preset": "aac_160k", "snipped": false, "format": {"protocol": "hls"}}
+    ]
+  }
+}
