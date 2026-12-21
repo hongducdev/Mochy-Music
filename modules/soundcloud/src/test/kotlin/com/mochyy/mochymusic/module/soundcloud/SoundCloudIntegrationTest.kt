@@ -19,7 +19,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.createTempDirectory
 
 class SoundCloudIntegrationTest {
@@ -28,9 +36,9 @@ class SoundCloudIntegrationTest {
         requireNotNull(javaClass.classLoader?.getResource(name)) { "missing fixture $name" }.readText()
 
     private inner class FakeHost(val routes: (HttpRequest) -> HttpResponse? = { null }) : ModuleHost {
-        val requests = ArrayList<HttpRequest>()
-        val logs = ArrayList<String>()
-        val stored = HashMap<String, String>()
+        val requests = Collections.synchronizedList(ArrayList<HttpRequest>())
+        val logs = Collections.synchronizedList(ArrayList<String>())
+        val stored = ConcurrentHashMap<String, String>()
         override val storage = object : ModuleStorage {
             override fun get(key: String) = stored[key]
             override fun set(key: String, value: String?) {
@@ -88,6 +96,14 @@ class SoundCloudIntegrationTest {
             ?.substringAfter('=')
             ?.let { URLDecoder.decode(it, "UTF-8") }
 
+    private fun jwtPart(text: String): String =
+        Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray(StandardCharsets.UTF_8))
+
+    private fun jwtWithExp(expSeconds: Long?): String {
+        val payload = if (expSeconds == null) """{"sub":"1001"}""" else """{"exp":$expSeconds}"""
+        return "${jwtPart("""{"alg":"HS256"}""")}.${jwtPart(payload)}.signature-1234567890"
+    }
+
     private fun bodyIds(request: HttpRequest): List<String> {
         val root = Json.parseToJsonElement(request.body!!.decodeToString()) as JsonObject
         val arr = (root["playlist"] as JsonObject)["tracks"] as? JsonArray ?: return emptyList()
@@ -121,17 +137,19 @@ class SoundCloudIntegrationTest {
         assertTrue(
             module.onSignInHeader(
                 "cookie",
-                "foo=bar; oauth_token=${UrlDecodedToken.replace(".", "%2E")}; auth_token=legacy",
+                "foo=bar; oauth_token=${UrlDecodedToken.replace(".", "%2E")}; oauth_refresh_token=refresh%2Dtoken%2D123456; auth_token=legacy",
                 "https://soundcloud.com/signin",
             ),
         )
         assertTrue(host.requests.isEmpty())
         assertNull(host.stored["oauth_token"])
+        assertNull(host.stored["oauth_refresh_token"])
         assertNull(module.profile())
         assertEquals(AccountState.SignedOut, module.accountState())
 
         assertEquals(AccountState.SignedIn("testuser"), module.verifyAccount())
         assertEquals(UrlDecodedToken, host.stored["oauth_token"])
+        assertEquals("refresh-token-123456", host.stored["oauth_refresh_token"])
         assertEquals("1001", host.stored["user_id"])
         assertEquals("Test User", host.stored["profile_name"])
         assertEquals(AccountState.SignedIn("testuser"), module.accountState())
@@ -144,6 +162,7 @@ class SoundCloudIntegrationTest {
         val meRequest = host.requests.first { it.url.startsWith("https://api-v2.soundcloud.com/me") }
         assertEquals("OAuth $UrlDecodedToken", meRequest.headers["Authorization"])
         assertTrue(host.logs.any { "account verified" in it })
+        assertTrue(host.logs.any { "refresh token captured" in it })
 
         // legacy auth_token cookie also works; still zero http until verifyAccount
         val (legacy, legacyHost) = signedOut { request ->
@@ -168,6 +187,7 @@ class SoundCloudIntegrationTest {
         assertEquals(AccountState.SignedOut, restarted.accountState())
         assertNull(restarted.profile())
         assertNull(host.stored["oauth_token"])
+        assertNull(host.stored["oauth_refresh_token"])
         assertNull(host.stored["user_id"])
         assertNull(host.stored["profile_name"])
         assertNull(host.stored["account_expired"])
@@ -212,11 +232,18 @@ class SoundCloudIntegrationTest {
         }
         host.stored["client_id"] = ClientId
         val module = SoundCloudModule().also { it.attach(host) }
-        assertTrue(module.onSignInHeader("cookie", "oauth_token=$JwtToken; datadome=$InitialDataDome", "https://soundcloud.com/"))
+        assertTrue(
+            module.onSignInHeader(
+                "cookie",
+                "oauth_token=$JwtToken; oauth_refresh_token=provisional-refresh-12345; datadome=$InitialDataDome",
+                "https://soundcloud.com/",
+            ),
+        )
         assertTrue(host.requests.isEmpty())
         val state = module.verifyAccount()
         assertEquals(AccountState.SignedOut, state)
         assertNull(host.stored["oauth_token"])
+        assertNull(host.stored["oauth_refresh_token"])
         assertNull(host.stored["datadome"])
         assertNull(module.profile())
         assertEquals(AccountState.SignedOut, module.accountState())
@@ -728,6 +755,306 @@ class SoundCloudIntegrationTest {
         )
         assertEquals("https://soundcloud.com/benny-blanco/eastside", link)
         assertTrue(host.requests.isNotEmpty())
+    }
+
+    @Test
+    fun `parses jwt expiry safely and treats opaque tokens as unknown`() {
+        val (module, _) = signedOut()
+        val exp = 1_900_000_000L
+        assertEquals(exp, module.parseJwtExpiry(jwtWithExp(exp)))
+        assertNull(module.parseJwtExpiry(Token))
+        assertNull(module.parseJwtExpiry("not-a-jwt"))
+        assertNull(module.parseJwtExpiry("a.!!!.c"))
+        assertNull(module.parseJwtExpiry("a.${jwtPart("not json")}.c"))
+        assertNull(module.parseJwtExpiry("a.${jwtPart("""{"sub":"1001"}""")}.c"))
+        assertNull(module.parseJwtExpiry("a.${jwtPart("""{"exp":"soon"}""")}.c"))
+        assertNull(module.parseJwtExpiry("a.${jwtPart("""{"exp":-5}""")}.c"))
+    }
+
+    @Test
+    fun `updates stored refresh token and datadome from a signed-in cookie tick without http`() {
+        val (module, host) = signedIn()
+        assertTrue(
+            module.onSignInHeader(
+                "cookie",
+                "oauth_token=$Token; oauth_refresh_token=rotated-refresh-token-123456; datadome=rotated-datadome~1234567890",
+                "https://soundcloud.com/",
+            ),
+        )
+        assertTrue(host.requests.isEmpty())
+        assertEquals("rotated-refresh-token-123456", host.stored["oauth_refresh_token"])
+        assertEquals("rotated-datadome~1234567890", host.stored["datadome"])
+    }
+
+    @Test
+    fun `proactively refreshes an expiring token and rotates the stored cookies`() = runBlocking {
+        val now = System.currentTimeMillis() / 1000L
+        val nearExpiry = jwtWithExp(now + 120)
+        val newToken = jwtWithExp(now + 86_400)
+        val oldRefresh = "old-refresh-token-1234567890"
+        val newRefresh = "new-refresh-token-1234567890"
+        val oldDataDome = "old-datadome~value-1234567890"
+        val newDataDome = "new-datadome~value-1234567890"
+        val (module, host) = signedIn { request ->
+            when {
+                request.url == "https://soundcloud.com/n/api/refresh-token" -> {
+                    assertEquals("POST", request.method)
+                    val cookie = request.headers["Cookie"].orEmpty()
+                    assertTrue(cookie.contains("oauth_token=$nearExpiry"))
+                    assertTrue(cookie.contains("oauth_refresh_token=$oldRefresh"))
+                    assertTrue(cookie.contains("datadome=$oldDataDome"))
+                    assertEquals("https://soundcloud.com", request.headers["Origin"])
+                    assertEquals("https://soundcloud.com/", request.headers["Referer"])
+                    assertEquals(oldDataDome, request.headers["X-DataDome-ClientId"])
+                    assertNull(request.headers["Authorization"])
+                    HttpResponse(
+                        200,
+                        ByteArray(0),
+                        mapOf(
+                            "set-cookie" to "oauth_token=$newToken; Path=/; HttpOnly",
+                            "x-set-cookie" to "oauth_refresh_token=$newRefresh; Path=/; Max-Age=31536000; datadome=$newDataDome; Domain=.soundcloud.com",
+                        ),
+                    )
+                }
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") -> {
+                    assertEquals("OAuth $newToken", request.headers["Authorization"])
+                    assertEquals(newDataDome, request.headers["X-DataDome-ClientId"])
+                    assertEquals("datadome=$newDataDome", request.headers["Cookie"])
+                    HttpResponse(200, resource("integration_search_tracks.json").toByteArray())
+                }
+                else -> null
+            }
+        }
+        host.stored["oauth_token"] = nearExpiry
+        host.stored["oauth_refresh_token"] = oldRefresh
+        host.stored["datadome"] = oldDataDome
+
+        assertTrue(module.searchCatalog("Eastside").isNotEmpty())
+        assertEquals(newToken, host.stored["oauth_token"])
+        assertEquals(newRefresh, host.stored["oauth_refresh_token"])
+        assertEquals(newDataDome, host.stored["datadome"])
+        assertEquals(1, host.requests.count { it.url == "https://soundcloud.com/n/api/refresh-token" })
+        assertTrue(host.logs.any { "SoundCloud session renewed" in it })
+        assertTrue(host.logs.none { it.contains(nearExpiry) || it.contains(newToken) || it.contains(oldRefresh) || it.contains(newRefresh) || it.contains(oldDataDome) || it.contains(newDataDome) })
+    }
+
+    @Test
+    fun `falls back to api-v2 refresh endpoint when the first refresh url fails`() = runBlocking {
+        val now = System.currentTimeMillis() / 1000L
+        val nearExpiry = jwtWithExp(now + 60)
+        val newToken = jwtWithExp(now + 86_400)
+        val refresh = "fallback-refresh-token-123456"
+        val (module, host) = signedIn { request ->
+            when {
+                request.url == "https://soundcloud.com/n/api/refresh-token" -> HttpResponse(502, ByteArray(0))
+                request.url == "https://api-v2.soundcloud.com/-/refresh-token" -> {
+                    assertTrue(request.headers["Cookie"].orEmpty().contains("oauth_refresh_token=$refresh"))
+                    HttpResponse(200, ByteArray(0), mapOf("x-set-cookie" to "oauth_token=$newToken; Path=/"))
+                }
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") -> {
+                    assertEquals("OAuth $newToken", request.headers["Authorization"])
+                    HttpResponse(200, resource("integration_search_tracks.json").toByteArray())
+                }
+                else -> null
+            }
+        }
+        host.stored["oauth_token"] = nearExpiry
+        host.stored["oauth_refresh_token"] = refresh
+
+        assertTrue(module.searchCatalog("Eastside").isNotEmpty())
+        assertTrue(host.requests.any { it.url == "https://soundcloud.com/n/api/refresh-token" })
+        assertTrue(host.requests.any { it.url == "https://api-v2.soundcloud.com/-/refresh-token" })
+        assertEquals(newToken, host.stored["oauth_token"])
+        assertEquals(refresh, host.stored["oauth_refresh_token"])
+    }
+
+    @Test
+    fun `refreshes on 401 and replays the request with the renewed token`() = runBlocking {
+        val now = System.currentTimeMillis() / 1000L
+        val newToken = jwtWithExp(now + 86_400)
+        val oldRefresh = "401-refresh-token-123456"
+        val rotatedRefresh = "401-rotated-token-123456"
+        var searchCalls = 0
+        val (module, host) = signedIn { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") -> {
+                    searchCalls++
+                    when (request.headers["Authorization"]) {
+                        "OAuth $Token" -> HttpResponse(401, ByteArray(0))
+                        "OAuth $newToken" -> HttpResponse(200, resource("integration_search_tracks.json").toByteArray())
+                        else -> HttpResponse(401, ByteArray(0))
+                    }
+                }
+                request.url == "https://soundcloud.com/n/api/refresh-token" -> HttpResponse(
+                    200,
+                    ByteArray(0),
+                    mapOf("x-set-cookie" to "oauth_token=$newToken; Path=/; oauth_refresh_token=$rotatedRefresh; Path=/"),
+                )
+                else -> null
+            }
+        }
+        host.stored["oauth_refresh_token"] = oldRefresh
+
+        assertTrue(module.searchCatalog("Eastside").isNotEmpty())
+        assertEquals(2, searchCalls)
+        assertEquals(1, host.requests.count { it.url == "https://soundcloud.com/n/api/refresh-token" })
+        assertEquals(newToken, host.stored["oauth_token"])
+        assertEquals(rotatedRefresh, host.stored["oauth_refresh_token"])
+        assertEquals(AccountState.SignedIn("testuser"), module.accountState())
+        assertNull(host.stored["account_expired"])
+    }
+
+    @Test
+    fun `keeps the old token when refresh fails but the api call is not unauthorized`() = runBlocking {
+        val now = System.currentTimeMillis() / 1000L
+        val nearExpiry = jwtWithExp(now + 100)
+        val refresh = "keep-refresh-token-123456"
+        val (module, host) = signedIn { request ->
+            when {
+                request.url.contains("refresh-token") -> HttpResponse(500, ByteArray(0))
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") -> {
+                    assertEquals("OAuth $nearExpiry", request.headers["Authorization"])
+                    HttpResponse(200, resource("integration_search_tracks.json").toByteArray())
+                }
+                else -> null
+            }
+        }
+        host.stored["oauth_token"] = nearExpiry
+        host.stored["oauth_refresh_token"] = refresh
+
+        assertTrue(module.searchCatalog("Eastside").isNotEmpty())
+        assertEquals(nearExpiry, host.stored["oauth_token"])
+        assertEquals(refresh, host.stored["oauth_refresh_token"])
+        assertEquals(AccountState.SignedIn("testuser"), module.accountState())
+        assertNull(host.stored["account_expired"])
+        assertTrue(host.logs.any { "SoundCloud session refresh failed: HTTP 500" in it })
+        assertTrue(host.logs.none { it.contains(nearExpiry) || it.contains(refresh) })
+    }
+
+    @Test
+    fun `expires the account when 401 persists after refresh fails`() = runBlocking {
+        val (module, host) = signedIn { request ->
+            when {
+                request.url.contains("refresh-token") -> HttpResponse(401, ByteArray(0))
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") -> HttpResponse(401, ByteArray(0))
+                else -> null
+            }
+        }
+        host.stored["oauth_refresh_token"] = "bad-refresh-token-123456"
+
+        val error = runCatching { module.searchCatalog("Eastside") }.exceptionOrNull()
+        assertNotNull(error)
+        assertTrue(error!!.message.orEmpty().contains("signed this session out"))
+        assertTrue(module.accountState() is AccountState.Expired)
+        assertTrue(host.logs.any { "SoundCloud session refresh failed: HTTP 401" in it })
+    }
+
+    @Test
+    fun `concurrent proactive refreshes share a single flight`() {
+        val now = System.currentTimeMillis() / 1000L
+        val nearExpiry = jwtWithExp(now + 120)
+        val newToken = jwtWithExp(now + 86_400)
+        val refresh = "single-flight-refresh-123456"
+        val newRefresh = "single-flight-rotated-123456"
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val refreshCalls = AtomicInteger()
+        val (module, host) = signedIn { request ->
+            when {
+                request.url == "https://soundcloud.com/n/api/refresh-token" -> {
+                    refreshCalls.incrementAndGet()
+                    entered.countDown()
+                    assertTrue(release.await(5, TimeUnit.SECONDS))
+                    HttpResponse(
+                        200,
+                        ByteArray(0),
+                        mapOf("x-set-cookie" to "oauth_token=$newToken; Path=/; oauth_refresh_token=$newRefresh; Path=/"),
+                    )
+                }
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") -> {
+                    assertEquals("OAuth $newToken", request.headers["Authorization"])
+                    HttpResponse(200, resource("integration_search_tracks.json").toByteArray())
+                }
+                else -> null
+            }
+        }
+        host.stored["oauth_token"] = nearExpiry
+        host.stored["oauth_refresh_token"] = refresh
+
+        val start = CountDownLatch(1)
+        val failures = Array<Throwable?>(2) { null }
+        val threads = List(2) { index ->
+            Thread {
+                try {
+                    start.await()
+                    module.searchCatalog("Eastside")
+                } catch (t: Throwable) {
+                    failures[index] = t
+                }
+            }.also { it.start() }
+        }
+        start.countDown()
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        Thread.sleep(300)
+        release.countDown()
+        threads.forEach { it.join(5_000) }
+
+        assertNull(failures[0])
+        assertNull(failures[1])
+        assertEquals(1, refreshCalls.get())
+        assertEquals(newToken, host.stored["oauth_token"])
+        assertEquals(newRefresh, host.stored["oauth_refresh_token"])
+        assertEquals(1, host.requests.count { it.url == "https://soundcloud.com/n/api/refresh-token" })
+        assertEquals(2, host.requests.count { it.url.startsWith("https://api-v2.soundcloud.com/search/tracks") })
+    }
+
+    @Test
+    fun `signOut during an in-flight refresh does not resurrect the session`() {
+        val now = System.currentTimeMillis() / 1000L
+        val nearExpiry = jwtWithExp(now + 120)
+        val newToken = jwtWithExp(now + 86_400)
+        val refresh = "signout-refresh-token-123456"
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val (module, host) = signedIn { request ->
+            when {
+                request.url == "https://soundcloud.com/n/api/refresh-token" -> {
+                    entered.countDown()
+                    assertTrue(release.await(5, TimeUnit.SECONDS))
+                    HttpResponse(
+                        200,
+                        ByteArray(0),
+                        mapOf("x-set-cookie" to "oauth_token=$newToken; Path=/; oauth_refresh_token=$refresh; datadome=refreshed-datadome~1234567890; Path=/"),
+                    )
+                }
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") ->
+                    HttpResponse(200, resource("integration_search_tracks.json").toByteArray())
+                else -> null
+            }
+        }
+        host.stored["oauth_token"] = nearExpiry
+        host.stored["oauth_refresh_token"] = refresh
+        host.stored["datadome"] = "old-datadome~value-1234567890"
+        val failure = AtomicReference<Throwable?>(null)
+        val thread = Thread {
+            try {
+                module.searchCatalog("Eastside")
+            } catch (t: Throwable) {
+                failure.set(t)
+            }
+        }.also { it.start() }
+
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        module.signOut()
+        release.countDown()
+        thread.join(5_000)
+
+        assertNull(failure.get())
+        assertNull(host.stored["oauth_token"])
+        assertNull(host.stored["oauth_refresh_token"])
+        assertNull(host.stored["datadome"])
+        assertEquals(AccountState.SignedOut, module.accountState())
+        assertFalse(host.logs.any { "SoundCloud session renewed" in it })
     }
 
     companion object {

@@ -105,9 +105,21 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
     @Volatile
     private var oauthTokenMemory: String? = null
 
+    @Volatile
+    private var refreshTokenMemory: String? = null
+
+    @Volatile
+    private var tokenExpiryFor: String? = null
+
+    @Volatile
+    private var tokenExpiryEpochSeconds: Long? = null
+
     // a token captured from the sign-in webview waits here until verifyAccount() confirms it on an IO thread
     @Volatile
     private var pendingOAuthToken: String? = null
+
+    @Volatile
+    private var pendingOAuthRefreshToken: String? = null
 
     @Volatile
     private var pendingDataDome: String? = null
@@ -115,16 +127,26 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
     @Volatile
     private var dataDomeMemory: String? = null
 
+    private val refreshLock = Any()
+    private var activeRefresh: RefreshFlight? = null
+    private var sessionGeneration = 0L
+
     private val selected = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, Track>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Track>?) = size > 128
     })
 
     override fun attach(host: ModuleHost) {
         this.host = host
+        sessionGeneration += 1
         oauthTokenMemory = null
+        refreshTokenMemory = null
+        tokenExpiryFor = null
+        tokenExpiryEpochSeconds = null
         pendingOAuthToken = null
+        pendingOAuthRefreshToken = null
         pendingDataDome = null
         dataDomeMemory = null
+        activeRefresh = null
         shareUrls.clear()
     }
 
@@ -1091,30 +1113,44 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         return token
     }
 
-    private fun extractDataDome(name: String, value: String): String? {
+    private fun extractCookieValue(name: String, value: String, cookieName: String): String? {
         val key = name.trim().lowercase()
         val raw = when (key) {
-            "datadome" -> value
+            cookieName -> value
             "cookie", "cookies", "set-cookie", "set-cookie2", "x-set-cookie" ->
-                parseCookiePairs(value).firstOrNull { it.first.equals("datadome", ignoreCase = true) }?.second
+                parseCookiePairs(value).firstOrNull { it.first.equals(cookieName, ignoreCase = true) }?.second
             else -> null
         } ?: return null
-        val decoded = decodeCookieValue(raw).trim().removeSurrounding("\"")
-        return decoded.takeIf(::validDataDome)
+        return decodeCookieValue(raw).trim().removeSurrounding("\"")
     }
 
-    private fun dataDomeFromResponse(headers: Map<String, String>): String? {
-        val raw = headers.entries
-            .filter { (key, _) -> key.equals("x-set-cookie", ignoreCase = true) || key.equals("set-cookie", ignoreCase = true) }
-            .map { it.value }
-            .firstOrNull { DataDomeCookieRegex.containsMatchIn(it) } ?: return null
-        val match = DataDomeCookieRegex.find(raw) ?: return null
-        val decoded = decodeCookieValue(match.groupValues[1]).trim().removeSurrounding("\"")
-        return decoded.takeIf(::validDataDome)
-    }
+    internal fun extractRefreshToken(name: String, value: String): String? =
+        extractCookieValue(name, value, "oauth_refresh_token")?.takeIf(::validRefreshToken)
+
+    private fun extractDataDome(name: String, value: String): String? =
+        extractCookieValue(name, value, "datadome")?.takeIf(::validDataDome)
 
     private fun validDataDome(value: String): Boolean =
         value.length in 8..4096 && value.all { it.code in 0x21..0x7e }
+
+    private fun validRefreshToken(value: String): Boolean =
+        value.length in 8..4096 && value.all { it.code in 0x21..0x7e }
+
+    // absorbs every known cookie set by Set-Cookie / x-set-cookie responses without ever logging values
+    private fun responseCookies(headers: Map<String, String>): Map<String, String> {
+        val found = LinkedHashMap<String, String>()
+        for ((key, value) in headers) {
+            if (!key.equals("x-set-cookie", ignoreCase = true) && !key.equals("set-cookie", ignoreCase = true)) continue
+            SetCookieValueRegex.findAll(value).forEach { match ->
+                val cookieName = match.groupValues[1].lowercase()
+                val raw = match.groupValues[2].trim()
+                if (raw.isEmpty()) return@forEach
+                val decoded = decodeCookieValue(raw).trim().removeSurrounding("\"")
+                if (decoded.isNotEmpty()) found[cookieName] = decoded
+            }
+        }
+        return found
+    }
 
     private fun parseCookiePairs(header: String): List<Pair<String, String>> =
         header.split(';').mapNotNull { part ->
@@ -1366,7 +1402,16 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         token: String? = oauthToken,
         markExpiredOn401: Boolean = true,
     ): ApiResult {
-        var refreshed = false
+        var activeToken = token
+        var clientIdRetried = false
+        var sessionRefreshTried = false
+
+        if (activeToken != null && activeToken == oauthToken && pendingOAuthToken == null) {
+            if (refreshSession(force = false) is RefreshOutcome.Renewed) {
+                activeToken = oauthToken ?: activeToken
+            }
+        }
+
         while (true) {
             val id = clientId() ?: return ApiResult.Failure(ClientIdFailure)
             val response = try {
@@ -1374,7 +1419,7 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
                     HttpRequest(
                         buildUrl(id),
                         method = method,
-                        headers = apiHeadersFor(token),
+                        headers = apiHeadersFor(activeToken),
                         body = body?.toByteArray(Charsets.UTF_8),
                         contentType = contentType,
                     ),
@@ -1382,18 +1427,36 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
             } catch (e: Exception) {
                 return ApiResult.Failure("SoundCloud didn't answer: ${exceptionSummary(e)}")
             }
-            rememberDataDome(response.headers)
+            absorbResponseCookies(responseCookies(response.headers))
             when (response.code) {
                 in 200..299 -> return ApiResult.Ok(response.text)
                 401, 403 -> {
-                    if (!refreshed) {
-                        refreshed = true
-                        forgetClientId()
-                        continue
+                    if (response.code == 401 && activeToken != null && activeToken == oauthToken &&
+                        pendingOAuthToken == null && !sessionRefreshTried
+                    ) {
+                        sessionRefreshTried = true
+                        when (refreshSession(force = true, failedToken = activeToken)) {
+                            RefreshOutcome.Renewed -> {
+                                activeToken = oauthToken ?: activeToken
+                                continue
+                            }
+                            else -> {
+                                if (markExpiredOn401) {
+                                    expireAccount()
+                                    return ApiResult.Failure(ExpiredMessage, response.code)
+                                }
+                                return ApiResult.Failure("SoundCloud didn't let us in", response.code)
+                            }
+                        }
                     }
-                    if (token != null && token == oauthToken && markExpiredOn401 && response.code == 401) {
+                    if (response.code == 401 && activeToken != null && activeToken == oauthToken && markExpiredOn401) {
                         expireAccount()
                         return ApiResult.Failure(ExpiredMessage, response.code)
+                    }
+                    if (!clientIdRetried) {
+                        clientIdRetried = true
+                        forgetClientId()
+                        continue
                     }
                     val reason = if (response.code == 401 || response.code == 403) "SoundCloud didn't let us in" else "SoundCloud answered ${response.code}"
                     return ApiResult.Failure(reason, response.code)
@@ -1423,7 +1486,7 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
     }
 
     private fun redactSecrets(text: String): String {
-        val secrets = listOfNotNull(oauthToken, pendingOAuthToken, currentDataDome())
+        val secrets = listOfNotNull(oauthToken, pendingOAuthToken, pendingOAuthRefreshToken, currentDataDome())
             .filter { it.length >= 8 }
             .flatMap { secret ->
                 listOf(secret, runCatching { URLEncoder.encode(secret, "UTF-8") }.getOrDefault(secret))
@@ -1437,8 +1500,7 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
             ?: dataDomeMemory?.takeIf { it.isNotBlank() }
             ?: host.storage.get(KeyDataDome)?.takeIf { it.isNotBlank() }?.also { dataDomeMemory = it }
 
-    private fun rememberDataDome(headers: Map<String, String>) {
-        val dataDome = dataDomeFromResponse(headers) ?: return
+    private fun rememberDataDomeValue(dataDome: String) {
         if (pendingOAuthToken != null) {
             pendingDataDome = dataDome
         } else {
@@ -1447,14 +1509,183 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         }
     }
 
+    private fun absorbResponseCookies(cookies: Map<String, String>) {
+        cookies["datadome"]?.takeIf(::validDataDome)?.let(::rememberDataDomeValue)
+        cookies["oauth_refresh_token"]?.takeIf(::validRefreshToken)?.let { refresh ->
+            if (pendingOAuthToken != null) {
+                pendingOAuthRefreshToken = refresh
+            } else if (oauthToken != null) {
+                refreshTokenMemory = refresh
+                host.storage.set(KeyOAuthRefreshToken, refresh)
+            }
+        }
+    }
+
     private fun clearProvisional() {
         pendingOAuthToken = null
+        pendingOAuthRefreshToken = null
         pendingDataDome = null
         dataDomeMemory = host.storage.get(KeyDataDome)?.takeIf { it.isNotBlank() }
     }
 
     internal val oauthToken: String?
         get() = oauthTokenMemory ?: host.storage.get(KeyOAuthToken)?.takeIf { it.isNotBlank() }?.also { oauthTokenMemory = it }
+
+    internal val oauthRefreshToken: String?
+        get() = refreshTokenMemory ?: host.storage.get(KeyOAuthRefreshToken)?.takeIf { it.isNotBlank() }?.also { refreshTokenMemory = it }
+
+    internal fun parseJwtExpiry(token: String): Long? {
+        val parts = token.split('.')
+        if (parts.size != 3) return null
+        val payload = parts[1]
+        if (payload.isEmpty() || payload.length % 4 == 1) return null
+        val padding = "=".repeat((4 - payload.length % 4) % 4)
+        return runCatching {
+            val decoded = Base64.getUrlDecoder().decode(payload + padding)
+            val obj = json.parseToJsonElement(String(decoded, Charsets.UTF_8)) as? JsonObject ?: return@runCatching null
+            val exp = (obj["exp"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: return@runCatching null
+            exp.takeIf { it > 0L }
+        }.getOrNull()
+    }
+
+    private fun expiryOf(token: String): Long? {
+        if (tokenExpiryFor == token) return tokenExpiryEpochSeconds
+        val parsed = parseJwtExpiry(token)
+        tokenExpiryFor = token
+        tokenExpiryEpochSeconds = parsed
+        return parsed
+    }
+
+    private fun rememberExpiry(token: String) {
+        tokenExpiryFor = token
+        tokenExpiryEpochSeconds = parseJwtExpiry(token)
+    }
+
+    private fun tokenNeedsRefresh(token: String): Boolean {
+        val exp = expiryOf(token) ?: return false
+        val now = System.currentTimeMillis() / 1000L
+        return exp - now < RefreshWindowSeconds
+    }
+
+    private fun expirySummary(token: String): String {
+        val exp = expiryOf(token) ?: return "expiry unknown"
+        val remaining = exp - System.currentTimeMillis() / 1000L
+        return if (remaining > 0) "expiry recognized, ${remaining}s remaining" else "expiry recognized, expired"
+    }
+
+    private fun refreshSession(force: Boolean, failedToken: String? = null): RefreshOutcome {
+        val initialToken = oauthToken ?: return RefreshOutcome.NoToken
+        if (force && failedToken != null && initialToken != failedToken) return RefreshOutcome.Renewed
+        if (!force && !tokenNeedsRefresh(initialToken)) return RefreshOutcome.NotNeeded
+
+        var start = false
+        var flight: RefreshFlight? = null
+        synchronized(refreshLock) {
+            val current = oauthToken ?: return RefreshOutcome.NoToken
+            if (failedToken != null && current != failedToken) return RefreshOutcome.Renewed
+            if (!force && !tokenNeedsRefresh(current)) return RefreshOutcome.NotNeeded
+            val existing = activeRefresh
+            if (existing != null && existing.token == current) {
+                flight = existing
+            } else {
+                if (oauthRefreshToken.isNullOrBlank()) return RefreshOutcome.NoRefreshToken
+                val created = RefreshFlight(current)
+                activeRefresh = created
+                flight = created
+                start = true
+            }
+        }
+
+        val active = flight ?: return RefreshOutcome.NoToken
+        if (!start) {
+            runCatching { active.latch.await() }
+            return active.outcome ?: RefreshOutcome.Failure("no answer")
+        }
+
+        val generation = sessionGeneration
+        val oldToken = active.token
+        val oldRefresh = oauthRefreshToken
+        val oldDataDome = currentDataDome()
+        val outcome = try {
+            if (oldRefresh.isNullOrBlank()) {
+                RefreshOutcome.NoRefreshToken
+            } else {
+                when (val attempt = performRefresh(oldToken, oldRefresh, oldDataDome)) {
+                    is RefreshAttempt.Ok -> {
+                        if (persistRefreshedSession(generation, oldToken, attempt)) {
+                            host.log("SoundCloud session renewed")
+                            RefreshOutcome.Renewed
+                        } else if (oauthToken == null) {
+                            RefreshOutcome.NoToken
+                        } else {
+                            RefreshOutcome.Failure("session changed before refresh could be saved")
+                        }
+                    }
+                    is RefreshAttempt.Failed -> {
+                        host.log("SoundCloud session refresh failed: ${attempt.reason}")
+                        RefreshOutcome.Failure(attempt.reason)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            val reason = exceptionSummary(e)
+            host.log("SoundCloud session refresh failed: $reason")
+            RefreshOutcome.Failure(reason)
+        }
+
+        synchronized(refreshLock) {
+            active.outcome = outcome
+            if (activeRefresh === active) activeRefresh = null
+        }
+        active.latch.countDown()
+        return outcome
+    }
+
+    private fun performRefresh(token: String, refreshToken: String, dataDome: String?): RefreshAttempt {
+        var lastReason = "no answer"
+        val cookieHeader = buildString {
+            append("oauth_token=").append(token)
+            append("; oauth_refresh_token=").append(refreshToken)
+            if (!dataDome.isNullOrBlank()) append("; datadome=").append(dataDome)
+        }
+        for (url in RefreshUrls) {
+            val headers = LinkedHashMap(apiHeadersBase)
+            headers["Cookie"] = cookieHeader
+            if (!dataDome.isNullOrBlank()) headers["X-DataDome-ClientId"] = dataDome
+            val response = try {
+                host.http(HttpRequest(url, method = "POST", headers = headers))
+            } catch (e: Exception) {
+                lastReason = exceptionSummary(e)
+                continue
+            }
+            val cookies = responseCookies(response.headers)
+            val newToken = validSessionToken(cookies["oauth_token"])
+            if (response.ok && newToken != null) {
+                val newRefresh = cookies["oauth_refresh_token"]?.takeIf(::validRefreshToken) ?: refreshToken
+                val newDataDome = cookies["datadome"]?.takeIf(::validDataDome) ?: dataDome
+                return RefreshAttempt.Ok(newToken, newRefresh, newDataDome)
+            }
+            lastReason = if (!response.ok) "HTTP ${response.code}" else "missing renewed oauth_token"
+        }
+        return RefreshAttempt.Failed(lastReason)
+    }
+
+    private fun persistRefreshedSession(generation: Long, expectedToken: String, attempt: RefreshAttempt.Ok): Boolean {
+        synchronized(refreshLock) {
+            if (generation != sessionGeneration || oauthToken != expectedToken) return false
+            oauthTokenMemory = attempt.token
+            host.storage.set(KeyOAuthToken, attempt.token)
+            refreshTokenMemory = attempt.refreshToken
+            host.storage.set(KeyOAuthRefreshToken, attempt.refreshToken)
+            attempt.dataDome?.takeIf(::validDataDome)?.let {
+                dataDomeMemory = it
+                host.storage.set(KeyDataDome, it)
+            }
+            rememberExpiry(attempt.token)
+            host.storage.set(KeyExpired, null)
+            return true
+        }
+    }
 
     private fun expireAccount() {
         host.storage.set(KeyExpired, ExpiredMessage)
@@ -1521,15 +1752,26 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
     override fun onSignInHeader(name: String, value: String, url: String): Boolean {
         if (!isSoundCloudUrl(url)) return false
         val token = validSessionToken(extractSessionToken(name, value)) ?: return false
+        val refreshToken = extractRefreshToken(name, value)
         val dataDome = extractDataDome(name, value)
         if (token == oauthToken && accountState() is AccountState.SignedIn) {
+            if (refreshToken != null && refreshToken != oauthRefreshToken) {
+                refreshTokenMemory = refreshToken
+                host.storage.set(KeyOAuthRefreshToken, refreshToken)
+            }
+            if (dataDome != null && dataDome != currentDataDome()) {
+                dataDomeMemory = dataDome
+                host.storage.set(KeyDataDome, dataDome)
+            }
             return true
         }
         if (token != pendingOAuthToken) {
             pendingOAuthToken = token
+            pendingOAuthRefreshToken = refreshToken
             pendingDataDome = dataDome
-        } else if (dataDome != null) {
-            pendingDataDome = dataDome
+        } else {
+            if (refreshToken != null) pendingOAuthRefreshToken = refreshToken
+            if (dataDome != null) pendingDataDome = dataDome
         }
         return true
     }
@@ -1542,6 +1784,7 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
             clearProvisional()
             return AccountState.SignedOut
         }
+        val previousStoredToken = oauthToken
         val result = apiGetWithToken(
             { id -> queryUrl(MeUrl, listOf("client_id" to id)) },
             token = token,
@@ -1560,17 +1803,33 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
                     return AccountState.Expired(reason)
                 }
                 saveProfile(me)
-                oauthTokenMemory = token
-                host.storage.set(KeyOAuthToken, token)
-                val dataDome = pendingDataDome ?: dataDomeMemory
-                if (!dataDome.isNullOrBlank()) {
-                    dataDomeMemory = dataDome
-                    host.storage.set(KeyDataDome, dataDome)
+                if (provisional) {
+                    oauthTokenMemory = token
+                    host.storage.set(KeyOAuthToken, token)
+                    val refresh = pendingOAuthRefreshToken
+                    if (refresh != null) {
+                        refreshTokenMemory = refresh
+                        host.storage.set(KeyOAuthRefreshToken, refresh)
+                    } else if (token != previousStoredToken) {
+                        refreshTokenMemory = null
+                        host.storage.set(KeyOAuthRefreshToken, null)
+                    }
+                    val dataDome = pendingDataDome ?: dataDomeMemory
+                    if (!dataDome.isNullOrBlank()) {
+                        dataDomeMemory = dataDome
+                        host.storage.set(KeyDataDome, dataDome)
+                    }
+                    pendingOAuthToken = null
+                    pendingOAuthRefreshToken = null
+                    pendingDataDome = null
+                    rememberExpiry(token)
                 }
-                pendingOAuthToken = null
-                pendingDataDome = null
+                val activeToken = oauthToken
+                if (activeToken == null) return AccountState.SignedOut
+                rememberExpiry(activeToken)
                 host.storage.set(KeyExpired, null)
-                host.log("SoundCloud account verified")
+                val refreshNote = if (!oauthRefreshToken.isNullOrBlank()) "refresh token captured" else "no refresh token"
+                host.log("SoundCloud account verified; ${expirySummary(activeToken)}; $refreshNote")
                 return AccountState.SignedIn(host.storage.get(KeyAccountLabel)?.takeIf { it.isNotBlank() } ?: "SoundCloud")
             }
             is ApiResult.Failure -> {
@@ -1591,12 +1850,20 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
     }
 
     override fun signOut() {
-        oauthTokenMemory = null
-        pendingOAuthToken = null
-        pendingDataDome = null
-        dataDomeMemory = null
-        AccountStorageKeys.forEach { host.storage.set(it, null) }
-        shareUrls.clear()
+        synchronized(refreshLock) {
+            sessionGeneration += 1
+            oauthTokenMemory = null
+            refreshTokenMemory = null
+            tokenExpiryFor = null
+            tokenExpiryEpochSeconds = null
+            pendingOAuthToken = null
+            pendingOAuthRefreshToken = null
+            pendingDataDome = null
+            dataDomeMemory = null
+            activeRefresh = null
+            AccountStorageKeys.forEach { host.storage.set(it, null) }
+            shareUrls.clear()
+        }
     }
 
     private fun saveProfile(me: JsonObject) {
@@ -1765,6 +2032,25 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         class Failure(val reason: String) : PlaylistFetch
     }
 
+    private sealed interface RefreshOutcome {
+        data object NotNeeded : RefreshOutcome
+        data object Renewed : RefreshOutcome
+        data object NoToken : RefreshOutcome
+        data object NoRefreshToken : RefreshOutcome
+        data class Failure(val reason: String) : RefreshOutcome
+    }
+
+    private sealed interface RefreshAttempt {
+        class Ok(val token: String, val refreshToken: String, val dataDome: String?) : RefreshAttempt
+        class Failed(val reason: String) : RefreshAttempt
+    }
+
+    private class RefreshFlight(val token: String) {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        @Volatile
+        var outcome: RefreshOutcome? = null
+    }
+
     internal sealed interface ApiResult {
         class Ok(val text: String) : ApiResult
         class Failure(val reason: String, val code: Int? = null) : ApiResult
@@ -1792,6 +2078,7 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         private const val ClientIdKey = "client_id"
         private const val ApplicationIdKey = "client_application_id"
         private const val KeyOAuthToken = "oauth_token"
+        private const val KeyOAuthRefreshToken = "oauth_refresh_token"
         private const val KeyDataDome = "datadome"
         private const val KeyExpired = "account_expired"
         private const val KeyUserId = "user_id"
@@ -1802,10 +2089,15 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         private const val KeyProfileUrl = "profile_url"
         private const val KeyLikesCount = "likes_count"
         private val AccountStorageKeys = listOf(
-            KeyOAuthToken, KeyDataDome, KeyExpired, KeyUserId, KeyAccountLabel, KeyProfileName,
+            KeyOAuthToken, KeyOAuthRefreshToken, KeyDataDome, KeyExpired, KeyUserId, KeyAccountLabel, KeyProfileName,
             KeyProfileHandle, KeyProfileAvatar, KeyProfileUrl, KeyLikesCount,
         )
         private const val ExpiredMessage = "SoundCloud signed this session out. Sign in again."
+        private const val RefreshWindowSeconds = 5L * 60
+        private val RefreshUrls = listOf(
+            "https://soundcloud.com/n/api/refresh-token",
+            "$ApiRoot/-/refresh-token",
+        )
         private const val DefaultApplicationId = "46941"
         private const val WidevineKeyFormat = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
         private const val SearchLimit = 20
@@ -1840,7 +2132,10 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
             "Referer" to "https://soundcloud.com/",
             "Accept-Language" to "en-US,en;q=0.9",
         )
-        private val DataDomeCookieRegex = Regex("""(?:^|[;,\s])datadome\s*=\s*([^;,\s]+)""", RegexOption.IGNORE_CASE)
+        private val SetCookieValueRegex = Regex(
+            """(?:^|[;,\s])(oauth_token|oauth_refresh_token|datadome)\s*=\s*([^;,\s]+)""",
+            RegexOption.IGNORE_CASE,
+        )
         private val ClientIdRegex = Regex("""(?:client_?id["']?\s*[:=]\s*["']?)([A-Za-z0-9]{20,40})""", RegexOption.IGNORE_CASE)
         private val ApplicationIdRegex = Regex("""client_application_id\s*[:=]\s*["']?(\d+)""", RegexOption.IGNORE_CASE)
         private val ScriptUrlRegex = Regex("""(?:https:)?//a-v2\.sndcdn\.com/assets/[^"'\s]+\.js""")
