@@ -80,6 +80,8 @@ val FlairKind.label: Int
         FlairKind.SignIn -> R.string.flair_sign_in
         FlairKind.SignInAgain -> R.string.flair_sign_in_again
         FlairKind.Lossless -> R.string.flair_lossless
+        FlairKind.Stream -> R.string.flair_stream
+        FlairKind.Account -> R.string.flair_account
     }
 
 @get:StringRes

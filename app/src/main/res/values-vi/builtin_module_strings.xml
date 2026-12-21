@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="builtin_module_soundcloud_description">Danh mục công khai của SoundCloud ở AAC qua HLS, không cần tài khoản</string>
+</resources>
