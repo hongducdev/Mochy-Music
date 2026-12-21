@@ -53,6 +53,7 @@ fun ImportProvidersScreen(
                     AccountService.APPLE_MUSIC,
                     AccountService.YOUTUBE_MUSIC,
                     AccountService.TIDAL,
+                    AccountService.SOUNDCLOUD,
                 ).map { service ->
                     SettingsItem(
                         title = { Text(service.label) },

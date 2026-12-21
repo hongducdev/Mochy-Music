@@ -70,6 +70,15 @@ enum class AccountService(
         label = "YouTube Music",
         loginUrl = null,
         webOrigins = emptyList(),
+    ),
+    SOUNDCLOUD(
+        route = "soundcloud",
+        label = "SoundCloud",
+        loginUrl = "https://soundcloud.com/signin",
+        webOrigins = listOf("https://soundcloud.com", "https://secure.soundcloud.com", "https://api-v2.soundcloud.com"),
+        playerOrigins = setOf("https://soundcloud.com"),
+        apiHosts = setOf("soundcloud.com", "sndcdn.com"),
+        desktopSite = true,
     );
 
     companion object {
@@ -145,6 +154,7 @@ class CapturedCredentials {
     private val anonymousTokens = HashSet<String>()
     private val tried = HashSet<String>()
     private val sessionHeaders = HashMap<String, String>()
+    private val soundCloudTokens = LinkedHashSet<String>()
     private val queries = LinkedHashMap<String, WebPlayerQuery>()
     private var spotifyClientId: String? = null
     private var spotifyClientVersion: String? = null
@@ -304,6 +314,20 @@ class CapturedCredentials {
         synchronized(this) { tried += key }
     }
 
+    fun addSoundCloudToken(token: String?) {
+        val clean = token?.trim()?.takeIf { it.length >= 10 } ?: return
+        synchronized(this) {
+            soundCloudTokens.remove(clean)
+            soundCloudTokens += clean
+            while (soundCloudTokens.size > MAX_TOKENS) soundCloudTokens.remove(soundCloudTokens.first())
+        }
+    }
+
+    // newest first, skipping tokens already refused by /me
+    fun untriedSoundCloudTokens(): List<String> = synchronized(this) {
+        soundCloudTokens.toList().asReversed().filter { it !in tried }
+    }
+
     fun clear() {
         synchronized(this) {
             bearers.clear()
@@ -312,6 +336,7 @@ class CapturedCredentials {
             anonymousTokens.clear()
             tried.clear()
             sessionHeaders.clear()
+            soundCloudTokens.clear()
             queries.clear()
             spotifyClientId = null
             spotifyClientVersion = null

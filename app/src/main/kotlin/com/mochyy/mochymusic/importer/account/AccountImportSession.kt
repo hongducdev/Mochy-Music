@@ -63,7 +63,12 @@ class AccountImportSession(
         AccountService.SPOTIFY -> SpotifyConnector
         AccountService.APPLE_MUSIC -> AppleMusicConnector
         AccountService.TIDAL -> TidalConnector
+        AccountService.SOUNDCLOUD -> SoundCloudConnector
         AccountService.YOUTUBE_MUSIC -> null
+    }
+
+    init {
+        SoundCloudStrings.set(context)
     }
 
     private val _state = MutableStateFlow<AccountImportState>(
@@ -193,7 +198,7 @@ class AccountImportSession(
         connectSignal.trySend(Unit)
     }
 
-    /** Apple also keeps the user token as a cookie on music.apple.com. */
+    /** Apple keeps its user token as a cookie on music.apple.com; SoundCloud's web session is the oauth_token (or legacy auth_token) cookie. */
     fun onCookies(cookieHeader: String?) {
         if (library != null || cookieHeader.isNullOrBlank()) return
         cookieHeader.split(';').forEach { pair ->
@@ -201,6 +206,11 @@ class AccountImportSession(
                 credentials.addHeader("media-user-token", pair.substringAfter('=').trim(), "https://music.apple.com/")
                 connectSignal.trySend(Unit)
             }
+        }
+        val tokens = soundCloudCookieTokens(cookieHeader)
+        if (tokens.isNotEmpty()) {
+            tokens.forEach(credentials::addSoundCloudToken)
+            connectSignal.trySend(Unit)
         }
     }
 

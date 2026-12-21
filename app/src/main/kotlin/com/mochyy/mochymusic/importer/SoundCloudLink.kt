@@ -15,7 +15,7 @@ import java.net.URLEncoder
 /** reads a public soundcloud playlist or album through the api its own website uses, with the client id that website hands every visitor */
 internal object SoundCloudLink {
 
-    private const val API = "https://api-v2.soundcloud.com"
+    internal const val API = "https://api-v2.soundcloud.com"
     // preserves optional private secret token (e.g. /user/sets/my-set/s-AbCdEf12345)
     private val SET_REGEX = Regex("""soundcloud\.com/([^/?#]+)/sets/([^/?#]+)(?:/(s-[A-Za-z0-9_-]+))?""")
     private val CLIENT_ID_REGEX = Regex("""(?:client_?id["']?\s*[:=]\s*["']?)([A-Za-z0-9]{20,40})""", RegexOption.IGNORE_CASE)
@@ -80,12 +80,7 @@ internal object SoundCloudLink {
         return entries.mapNotNull { element -> element.obj()?.idString("id")?.let(full::get)?.toTrack(album) }
     }
 
-    private fun JsonObject.toTrack(album: String?): ImportedTrack? {
-        val title = string("title") ?: return null
-        // the label's credit is the real artist when there is one, the uploader is often a fan channel
-        val artist = this["publisher_metadata"].obj()?.string("artist") ?: this["user"].obj()?.string("username")
-        return ImportedTrack(title = title, artist = artist.orEmpty(), album = album, durationMs = long("duration"))
-    }
+    private fun JsonObject.toTrack(album: String?): ImportedTrack? = parseTrack(this, album)
 
     private fun JsonObject.toAuthor(): PlaylistAuthor? {
         val name = string("username") ?: return null
@@ -96,20 +91,81 @@ internal object SoundCloudLink {
         )
     }
 
-    /** a call to soundcloud's api, reading a fresh client id once if the one we had stopped working */
-    private suspend fun api(url: String): JsonElement {
+    /** a signed-in track object mapped the same way public link playlists map theirs; preview-only and unstreamable tracks are skipped for account imports */
+    internal fun parseTrack(obj: JsonObject, album: String? = null, requirePlayable: Boolean = false): ImportedTrack? {
+        val title = obj.string("title") ?: return null
+        if (requirePlayable && !isPlayable(obj)) return null
+        // the label's credit is the real artist when there is one, the uploader is often a fan channel
+        val metadata = obj["publisher_metadata"].obj()
+        val artist = metadata?.string("artist") ?: obj["user"].obj()?.string("username")
+        val id = obj.idString("id")
+        return ImportedTrack(
+            title = title,
+            artist = artist.orEmpty(),
+            album = album ?: metadata?.string("album_title")?.takeIf { it.isNotBlank() },
+            durationMs = obj.long("duration"),
+            sourceId = id?.let { "soundcloud:track:$it" },
+            isrc = (obj.string("isrc") ?: metadata?.string("isrc"))?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    internal fun isPlayable(obj: JsonObject): Boolean {
+        if ((obj["streamable"] as? JsonPrimitive)?.booleanOrNull == false) return false
+        if (obj.string("policy").equals("SNIP", ignoreCase = true)) return false
+        val transcodings = (obj["media"].obj()?.get("transcodings") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        if (transcodings.isNotEmpty()) {
+            val protocols = transcodings.mapNotNull { it["format"].obj()?.string("protocol")?.lowercase() }
+            if (protocols.isNotEmpty() && protocols.none { it == "hls" || it == "ctr-encrypted-hls" }) return false
+        }
+        return true
+    }
+
+    internal sealed interface ApiResult {
+        class Ok(val text: String) : ApiResult
+        class Failure(val status: Int) : ApiResult
+    }
+
+    /** a GET against soundcloud's api with the visitor client id, retrying once with a fresh client id after 401/403 */
+    internal suspend fun apiResult(url: String, headers: Map<String, String> = emptyMap()): ApiResult {
         repeat(2) { attempt ->
             val id = clientId ?: readClientId()
-            val response = LinkImporter.get("$url&client_id=$id")
-            when (response.status.value) {
-                in 200..299 -> return LinkImporter.json.parseToJsonElement(response.bodyAsText())
-                401, 403 -> if (attempt == 0) clientId = null
-                404 -> throw LinkImportException(App.string(R.string.s3_link_soundcloud_private))
-                429 -> throw LinkImportException(App.string(R.string.s3_link_soundcloud_rate_limited))
-                else -> throw LinkImportException(App.string(R.string.s3_link_soundcloud_error, response.status.value))
+            val response = LinkImporter.get(withClientId(url, id), headers)
+            val status = response.status.value
+            when {
+                status in 200..299 -> return ApiResult.Ok(response.bodyAsText())
+                status == 401 || status == 403 -> if (attempt == 0) clientId = null else return ApiResult.Failure(status)
+                status == 404 -> return ApiResult.Failure(404)
+                status == 429 -> return ApiResult.Failure(429)
+                else -> return ApiResult.Failure(status)
             }
         }
-        throw LinkImportException(App.string(R.string.s3_link_soundcloud_denied))
+        return ApiResult.Failure(403)
+    }
+
+    internal fun withClientId(url: String, id: String): String {
+        val encoded = URLEncoder.encode(id, "UTF-8")
+        val existing = Regex("""([?&])client_id=[^&]*""")
+        if (existing.containsMatchIn(url)) {
+            val match = existing.find(url) ?: return url
+            return url.replaceRange(match.range, "${match.groupValues[1]}client_id=$encoded")
+        }
+        val separator = when {
+            '?' !in url -> "?"
+            url.endsWith("?") || url.endsWith("&") -> ""
+            else -> "&"
+        }
+        return "$url$separator" + "client_id=$encoded"
+    }
+
+    /** a call to soundcloud's api, reading a fresh client id once if the one we had stopped working */
+    private suspend fun api(url: String): JsonElement = when (val result = apiResult(url)) {
+        is ApiResult.Ok -> LinkImporter.json.parseToJsonElement(result.text)
+        is ApiResult.Failure -> when (result.status) {
+            401, 403 -> throw LinkImportException(App.string(R.string.s3_link_soundcloud_denied))
+            404 -> throw LinkImportException(App.string(R.string.s3_link_soundcloud_private))
+            429 -> throw LinkImportException(App.string(R.string.s3_link_soundcloud_rate_limited))
+            else -> throw LinkImportException(App.string(R.string.s3_link_soundcloud_error, result.status))
+        }
     }
 
     private suspend fun readClientId(): String {

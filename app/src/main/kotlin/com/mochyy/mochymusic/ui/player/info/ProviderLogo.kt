@@ -54,12 +54,7 @@ internal fun ProviderLogo(providerId: String, name: String, size: Dp) {
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(size).clip(SquircleShape),
         )
-        "soundcloud" -> Image(
-            painter = painterResource(R.drawable.provider_soundcloud),
-            contentDescription = name,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(size).clip(SquircleShape),
-        )
+        "soundcloud" -> ProviderSquircle(service = AccountService.SOUNDCLOUD, size = size)
 
         PlayingFrom.Device, PlayingFrom.Downloads -> Box(
             contentAlignment = Alignment.Center,

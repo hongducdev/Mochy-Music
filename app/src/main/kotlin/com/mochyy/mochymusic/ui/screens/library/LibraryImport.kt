@@ -65,6 +65,7 @@ private val BannerServices = listOf(
     AccountService.APPLE_MUSIC,
     AccountService.TIDAL,
     AccountService.YOUTUBE_MUSIC,
+    AccountService.SOUNDCLOUD,
 )
 
 private val BannerShape by squarable { RoundedCornerShape(24.dp) }
@@ -78,7 +79,8 @@ internal fun ImportSource.service(): AccountService? = when (this) {
     ImportSource.APPLE_MUSIC -> AccountService.APPLE_MUSIC
     ImportSource.TIDAL -> AccountService.TIDAL
     ImportSource.YOUTUBE_MUSIC -> AccountService.YOUTUBE_MUSIC
-    ImportSource.DEEZER, ImportSource.SOUNDCLOUD, ImportSource.NAVIDROME, ImportSource.OTHER -> null
+    ImportSource.SOUNDCLOUD -> AccountService.SOUNDCLOUD
+    ImportSource.DEEZER, ImportSource.NAVIDROME, ImportSource.OTHER -> null
 }
 
 /** The services the Imported tab always lists, in the mock's order, even before anything came from them. */
@@ -87,6 +89,7 @@ internal val ImportedTabServices = listOf(
     ImportSource.YOUTUBE_MUSIC,
     ImportSource.APPLE_MUSIC,
     ImportSource.TIDAL,
+    ImportSource.SOUNDCLOUD,
 )
 
 /** A service's name on a half-width card, where "YouTube Music" next to its icon would be cut off. */
