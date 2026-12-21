@@ -6,9 +6,11 @@ import com.mochyy.mochymusic.module.HttpResponse
 import com.mochyy.mochymusic.module.ModuleHost
 import com.mochyy.mochymusic.module.ModuleStorage
 import com.mochyy.mochymusic.module.ResolveResult
+import com.mochyy.mochymusic.module.StreamDrm
 import com.mochyy.mochymusic.module.StreamFormat
 import com.mochyy.mochymusic.module.TrackQuery
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -25,6 +27,7 @@ class SoundCloudModuleTest {
 
     private class FakeHost(val routes: (HttpRequest) -> HttpResponse) : ModuleHost {
         val requests = ArrayList<HttpRequest>()
+        val logs = ArrayList<String>()
         val stored = HashMap<String, String>()
         override val storage = object : ModuleStorage {
             override fun get(key: String) = stored[key]
@@ -36,7 +39,9 @@ class SoundCloudModuleTest {
             requests += request
             return routes(request)
         }
-        override fun log(message: String) = Unit
+        override fun log(message: String) {
+            logs += message
+        }
         override val folder: File = createTempDirectory("soundcloud").toFile()
     }
 
@@ -98,6 +103,18 @@ class SoundCloudModuleTest {
         // progressive files are not this module's HLS path
         assertNull(module.chooseTranscoding(listOf(transcoding("aac_160k", protocol = "progressive"), transcoding("abr_sq", protocol = "progressive"))))
         assertNull(module.chooseTranscoding(emptyList()))
+
+        // Widevine CENC HLS fills in when no plain stream exists, still by preset and never FairPlay-only cbc
+        val widevine = transcoding("aac_160k", protocol = "ctr-encrypted-hls")
+        val fairplay = transcoding("aac_160k", protocol = "cbc-encrypted-hls")
+        assertEquals("hls", module.chooseTranscoding(listOf(fairplay, transcoding("aac_160k")))?.protocol)
+        assertEquals("ctr-encrypted-hls", module.chooseTranscoding(listOf(fairplay, widevine))?.protocol)
+        assertEquals(
+            "aac_96k",
+            module.chooseTranscoding(listOf(transcoding("aac_96k", protocol = "ctr-encrypted-hls"), transcoding("abr_sq", protocol = "ctr-encrypted-hls")))?.preset,
+        )
+        assertNull(module.chooseTranscoding(listOf(fairplay)))
+        assertNull(module.chooseTranscoding(listOf(transcoding("aac_160k", protocol = "cbc-encrypted-hls", snipped = true))))
     }
 
     @Test
@@ -106,6 +123,8 @@ class SoundCloudModuleTest {
         assertEquals(ClientId, module.clientIdIn("""<script>window.x={client_id:"$ClientId"}</script>"""))
         assertEquals(ClientId, module.clientIdIn("""<script>window.x={clientID:'$ClientId'}</script>"""))
         assertNull(module.clientIdIn("""<script>client_id:"too-short"</script>"""))
+        assertEquals("46941", module.applicationIdIn("""window.cfg={client_application_id:46941,client_id:"$ClientId"}"""))
+        assertNull(module.applicationIdIn("""window.cfg={client_id:"$ClientId"}"""))
 
         val html = """
             <script src="https://a-v2.sndcdn.com/assets/first-111.js"></script>
@@ -233,13 +252,14 @@ class SoundCloudModuleTest {
                 }
                 "https://a-v2.sndcdn.com/assets/app-1234.js" -> {
                     scriptCalls++
-                    HttpResponse(200, """window.x={client_id:"$ClientId"}""".toByteArray())
+                    HttpResponse(200, """window.x={client_application_id:46941,client_id:"$ClientId"}""".toByteArray())
                 }
                 else -> null
             }
         }
         module.searchCatalog("Eastside")
         assertEquals(ClientId, host.stored["client_id"])
+        assertEquals("46941", host.stored["client_application_id"])
         assertTrue(host.requests.any { it.url.contains("client_id=$ClientId") })
         assertEquals(1, homeCalls)
         assertEquals(1, scriptCalls)
@@ -288,6 +308,164 @@ class SoundCloudModuleTest {
         val result = module.diagnose(TrackQuery("Eastside", listOf("benny blanco")), emptyMap()) { report += it }
         assertEquals(ResolveResult.Unavailable("SoundCloud's client id couldn't be read"), result)
         assertTrue(report.any { it.ok == false && "client id" in it.detail })
+    }
+
+    @Test
+    fun `resolves widevine ctr hls and trades the cdm challenge for a license`() = runBlocking {
+        val playlist = "https://playback.media-streaming.soundcloud.cloud/cenc/test/playlist.m3u8?sig=1"
+        val (module, host) = module { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") ->
+                    HttpResponse(200, resource("search_drm_tracks.json").toByteArray())
+                request.url.contains("/media/soundcloud:tracks:2447852226/aac160/ctr") ->
+                    HttpResponse(200, """{"url":"$playlist","licenseAuthToken":"license-token-abc"}""".toByteArray())
+                request.url == playlist ->
+                    HttpResponse(200, resource("cenc_playlist.m3u8").toByteArray())
+                request.url.startsWith("https://license.media-streaming.soundcloud.cloud/playback/widevine") ->
+                    HttpResponse(200, byteArrayOf(0x41, 0x42, 0x43))
+                else -> null
+            }
+        }
+        host.stored["client_application_id"] = "46941"
+        val report = ArrayList<DiagnosticStep>()
+        val result = module.diagnose(
+            TrackQuery("Eastside", listOf("Nine Vicious Vault"), durationMs = 137_346),
+            emptyMap(),
+        ) { report += it }
+        val found = result as ResolveResult.Found
+        val stream = found.stream
+        assertEquals(playlist, stream.url)
+        assertEquals(StreamFormat.Hls, stream.format)
+        assertEquals("SoundCloud", stream.sourceLabel)
+        assertEquals("AAC 160", stream.qualityLabel)
+        assertEquals("AAC", stream.codec)
+        assertTrue(stream.headers.isEmpty())
+
+        val drm = stream.drm as StreamDrm.Widevine
+        assertEquals(1, drm.initData.size)
+        assertEquals("pssh", String(drm.initData.single(), 4, 4, Charsets.US_ASCII))
+        assertArrayEquals(byteArrayOf(0x41, 0x42, 0x43), drm.license.acquire(byteArrayOf(1, 2, 3)))
+
+        val resolveReq = host.requests.first { it.url.contains("/aac160/ctr") }
+        assertEquals(
+            "https://api-v2.soundcloud.com/media/soundcloud:tracks:2447852226/aac160/ctr?client_id=$ClientId&track_authorization=drm-token-2447852226",
+            resolveReq.url,
+        )
+        val licenseReq = host.requests.last()
+        assertEquals("POST", licenseReq.method)
+        assertEquals(
+            "https://license.media-streaming.soundcloud.cloud/playback/widevine?license_token=license-token-abc",
+            licenseReq.url,
+        )
+        assertEquals("application/octet-stream", licenseReq.contentType)
+        assertEquals("46941", licenseReq.headers["X-SC-Application-Id"])
+        assertArrayEquals(byteArrayOf(1, 2, 3), licenseReq.body)
+        assertTrue(report.any { it.name == "Stream" && it.ok == true && "Widevine" in it.detail })
+    }
+
+    @Test
+    fun `reports a protected stream without a license token`() = runBlocking {
+        val playlist = "https://playback.media-streaming.soundcloud.cloud/cenc/test/playlist.m3u8"
+        val (module, host) = module { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") ->
+                    HttpResponse(200, resource("search_drm_tracks.json").toByteArray())
+                request.url.contains("/media/soundcloud:tracks:2447852226/aac160/ctr") ->
+                    HttpResponse(200, """{"url":"$playlist"}""".toByteArray())
+                else -> null
+            }
+        }
+        val result = module.resolve(TrackQuery("Eastside", listOf("Nine Vicious Vault"), durationMs = 137_346), emptyMap())
+        assertEquals(ResolveResult.Unavailable("SoundCloud's protected stream came without a license token"), result)
+        assertTrue(host.logs.any { "license token" in it })
+        assertFalse(host.requests.any { it.url == playlist })
+    }
+
+    @Test
+    fun `fails clearly when the license server rejects the request`() = runBlocking {
+        val playlist = "https://playback.media-streaming.soundcloud.cloud/cenc/test/playlist.m3u8"
+        val (module, host) = module { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") ->
+                    HttpResponse(200, resource("search_drm_tracks.json").toByteArray())
+                request.url.contains("/media/soundcloud:tracks:2447852226/aac160/ctr") ->
+                    HttpResponse(200, """{"url":"$playlist","licenseAuthToken":"license-token-abc"}""".toByteArray())
+                request.url == playlist ->
+                    HttpResponse(200, resource("cenc_playlist.m3u8").toByteArray())
+                request.url.startsWith("https://license.media-streaming.soundcloud.cloud/") ->
+                    HttpResponse(403, ByteArray(0))
+                else -> null
+            }
+        }
+        val found = module.resolve(TrackQuery("Eastside", listOf("Nine Vicious Vault"), durationMs = 137_346), emptyMap()) as ResolveResult.Found
+        val drm = found.stream.drm as StreamDrm.Widevine
+        val error = runCatching { drm.license.acquire(byteArrayOf(1)) }.exceptionOrNull()
+        assertTrue(error is IOException)
+        assertTrue("answered 403" in error!!.message.orEmpty())
+        assertTrue(host.logs.any { "answered 403" in it })
+    }
+
+    @Test
+    fun `fairplay only tracks are filtered from search and resolve explains why`() = runBlocking {
+        val (module, host) = module { request ->
+            if (request.url.startsWith("https://api-v2.soundcloud.com/search/tracks")) {
+                HttpResponse(200, resource("search_drm_tracks.json").toByteArray())
+            } else null
+        }
+        assertEquals(listOf("2447852226"), module.searchCatalog("Eastside").map { it.id })
+
+        val report = ArrayList<DiagnosticStep>()
+        val result = module.diagnose(TrackQuery("FairPlay Only", listOf("Protected Label"), durationMs = 120_000), emptyMap()) { report += it }
+        assertTrue(result is ResolveResult.NotFound)
+        assertTrue("FairPlay" in (result as ResolveResult.NotFound).reason)
+        assertTrue(report.any { it.name == "Stream" && it.ok == false && "FairPlay" in it.detail })
+        assertTrue(host.logs.any { "FairPlay" in it })
+    }
+
+    @Test
+    fun `fetches track details when a search result has no transcodings`() = runBlocking {
+        val search = """{"collection":[{"id":777,"title":"No Media","user":{"username":"Artist"},"duration":100000,"streamable":true,"policy":"ALLOW"}]}"""
+        val detailed = """{"id":777,"title":"No Media","user":{"username":"Artist"},"duration":100000,"streamable":true,"policy":"ALLOW","track_authorization":"detail-auth","media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/soundcloud:tracks:777/aac160/hls","preset":"aac_160k","snipped":false,"format":{"protocol":"hls","mime_type":"audio/mp4"}}]}}"""
+        val (module, host) = module { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") -> HttpResponse(200, search.toByteArray())
+                request.url.startsWith("https://api-v2.soundcloud.com/tracks/777") -> HttpResponse(200, detailed.toByteArray())
+                else -> null
+            }
+        }
+        val found = module.resolve(TrackQuery("No Media", listOf("Artist"), durationMs = 100_000), emptyMap()) as ResolveResult.Found
+        assertEquals("https://playback.media-streaming.soundcloud.cloud/abc/aac_160k/playlist.m3u8", found.stream.url)
+        assertEquals("AAC 160", found.stream.qualityLabel)
+        assertTrue(host.requests.any { it.url == "https://api-v2.soundcloud.com/tracks/777?client_id=$ClientId" })
+        val resolveReq = host.requests.first { it.url.contains("/media/") }
+        assertEquals(
+            "https://api-v2.soundcloud.com/media/soundcloud:tracks:777/aac160/hls?client_id=$ClientId&track_authorization=detail-auth",
+            resolveReq.url,
+        )
+    }
+
+    @Test
+    fun `reports the http code when track details cannot be read`() = runBlocking {
+        val search = """{"collection":[{"id":888,"title":"Missing Details","user":{"username":"Artist"},"duration":100000,"streamable":true,"policy":"ALLOW"}]}"""
+        val (module, _) = module { request ->
+            if (request.url.startsWith("https://api-v2.soundcloud.com/search/tracks")) HttpResponse(200, search.toByteArray()) else null
+        }
+        val report = ArrayList<DiagnosticStep>()
+        val result = module.diagnose(TrackQuery("Missing Details", listOf("Artist"), durationMs = 100_000), emptyMap()) { report += it }
+        assertEquals(ResolveResult.Unavailable("SoundCloud answered 404"), result)
+        assertTrue(report.any { it.name == "Stream" && it.ok == false && "404" in it.detail })
+    }
+
+    @Test
+    fun `catalogStream logs when a row cannot be resolved`() = runBlocking {
+        val (module, host) = module { request ->
+            if (request.url.startsWith("https://api-v2.soundcloud.com/search/tracks")) {
+                HttpResponse(200, resource("search_drm_tracks.json").toByteArray())
+            } else null
+        }
+        module.searchCatalog("Eastside")
+        assertNull(module.catalogStream("999000111", TrackQuery("FairPlay Only", listOf("Protected Label")), emptyMap()))
+        assertTrue(host.logs.any { "999000111" in it })
     }
 
     @Test
