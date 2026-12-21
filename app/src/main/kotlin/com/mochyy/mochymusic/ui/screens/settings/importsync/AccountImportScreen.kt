@@ -250,6 +250,14 @@ internal fun AccountService.onSignInTick(
             onCookies(CookieManager.getInstance().getCookie("https://music.apple.com"))
         }
 
+        AccountService.SOUNDCLOUD -> {
+            val cookies = listOf("https://soundcloud.com", "https://secure.soundcloud.com")
+                .mapNotNull { CookieManager.getInstance().getCookie(it)?.takeIf(String::isNotBlank) }
+                .distinct()
+                .joinToString("; ")
+            if (cookies.isNotBlank()) onCookies(cookies)
+        }
+
         AccountService.TIDAL, AccountService.YOUTUBE_MUSIC -> {
             Unit
         }

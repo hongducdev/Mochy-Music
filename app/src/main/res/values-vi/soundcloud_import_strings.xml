@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sc_account_cant_reach">Không thể kết nối SoundCloud. Hãy kiểm tra kết nối của bạn.</string>
+    <string name="sc_account_unreadable">SoundCloud gửi dữ liệu không đọc được.</string>
+    <string name="sc_account_signed_out">SoundCloud đã đăng xuất tài khoản của bạn. Hãy đăng nhập lại.</string>
+    <string name="sc_account_forbidden">SoundCloud không chia sẻ mục này (403).</string>
+    <string name="sc_account_error">SoundCloud trả về lỗi (%1$d).</string>
+    <string name="sc_account_busy">SoundCloud đang bận. Hãy thử lại sau một phút.</string>
+    <string name="sc_account_liked_songs">Bài hát đã thích</string>
+    <string name="sc_account_liked_subtitle">Nhập thành bài hát đã thích</string>
+    <string name="sc_account_untitled_playlist">Danh sách phát chưa đặt tên</string>
+    <string name="sc_account_by_owner">bởi %1$s</string>
+    <string name="sc_link_private">Danh sách phát SoundCloud đó là riêng tư hoặc không tồn tại.</string>
+    <string name="sc_link_rate_limited">SoundCloud đang giới hạn tần suất yêu cầu. Hãy thử lại sau một phút.</string>
+    <string name="sc_link_error">SoundCloud trả về lỗi (%1$d).</string>
+    <string name="sc_link_denied">SoundCloud không cho chúng tôi truy cập. Hãy thử lại sau ít phút.</string>
+</resources>

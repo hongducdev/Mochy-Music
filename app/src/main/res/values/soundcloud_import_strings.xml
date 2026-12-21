@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sc_account_cant_reach">Couldn\'t reach SoundCloud. Check your connection.</string>
+    <string name="sc_account_unreadable">SoundCloud sent something we couldn\'t read.</string>
+    <string name="sc_account_signed_out">SoundCloud signed you out. Sign in again.</string>
+    <string name="sc_account_forbidden">SoundCloud won\'t share this one (403).</string>
+    <string name="sc_account_error">SoundCloud answered with an error (%1$d).</string>
+    <string name="sc_account_busy">SoundCloud is busy right now. Try again in a minute.</string>
+    <string name="sc_account_liked_songs">Liked Songs</string>
+    <string name="sc_account_liked_subtitle">Imports as Liked songs</string>
+    <string name="sc_account_untitled_playlist">Untitled playlist</string>
+    <string name="sc_account_by_owner">by %1$s</string>
+    <string name="sc_link_private">That SoundCloud playlist is private or doesn\'t exist.</string>
+    <string name="sc_link_rate_limited">SoundCloud is rate-limiting us. Try again in a minute.</string>
+    <string name="sc_link_error">SoundCloud answered with an error (%1$d).</string>
+    <string name="sc_link_denied">SoundCloud didn\'t let us in. Try again in a bit.</string>
+</resources>

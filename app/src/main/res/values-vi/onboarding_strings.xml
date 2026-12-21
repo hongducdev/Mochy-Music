@@ -43,6 +43,7 @@
     <string name="onb_provider_apple_desc">Danh sách phát trong thư viện và Bài hát yêu thích</string>
     <string name="onb_provider_youtube_desc">Nhạc đã thích và danh sách phát · có hỗ trợ đồng bộ</string>
     <string name="onb_provider_tidal_desc">My Tracks và danh sách phát của bạn</string>
+    <string name="onb_provider_soundcloud_desc">Bài hát đã thích và danh sách phát</string>
     <string name="onb_provider_setup_title">Thiết lập %1$s</string>
     <string name="onb_provider_setup_subtitle">Bạn sẽ đăng nhập vào tài khoản của mình. Chúng tôi không bao giờ thấy mật khẩu của bạn. Một trang web sẽ mở ra.</string>
     <string name="onb_sign_in_again">Đăng nhập lại</string>

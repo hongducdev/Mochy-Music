@@ -57,6 +57,7 @@
     <string name="onb_provider_apple_desc">Library playlists and Favorite Songs</string>
     <string name="onb_provider_youtube_desc">Liked music and playlists · also supports sync</string>
     <string name="onb_provider_tidal_desc">My Tracks and your playlists</string>
+    <string name="onb_provider_soundcloud_desc">Likes and playlists</string>
     <string name="onb_or">or</string>
     <string name="onb_import_from_link">Import from a playlist link</string>
     <string name="onb_import_from_link_desc">Spotify, Apple Music, YouTube, Deezer or SoundCloud. No sign-in needed.</string>
