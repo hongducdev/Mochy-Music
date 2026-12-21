@@ -276,6 +276,7 @@ class ServiceIntegrationViewModel @Inject constructor(
                 clearWebSession(AccountService.SPOTIFY.webOrigins)
                 CanvasBackend.forgetSession()
             }
+            ServiceIds.SOUNDCLOUD -> clearWebSession(listOf("https://soundcloud.com", "https://secure.soundcloud.com"))
         }
         ServiceIntegrationBackend.trimMemory()
         ServiceIntegrationBackend.notifyAccountChanged()
@@ -715,6 +716,7 @@ class ServiceIntegrationViewModel @Inject constructor(
         ServiceIds.APPLE_MUSIC -> ImportSource.APPLE_MUSIC
         ServiceIds.SPOTIFY -> ImportSource.SPOTIFY
         ServiceIds.NAVIDROME -> ImportSource.NAVIDROME
+        ServiceIds.SOUNDCLOUD -> ImportSource.SOUNDCLOUD
         else -> null
     }
 

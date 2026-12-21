@@ -2,6 +2,7 @@
 
 package com.mochyy.mochymusic.ui.screens.settings.modules
 
+import android.webkit.CookieManager
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -26,6 +27,15 @@ private val ProtectedSignInHosts = setOf(
     "spotify.com", "apple.com", "dropbox.com", "onedrive.live.com", "live.com", "microsoftonline.com",
     "last.fm", "libre.fm", "listenbrainz.org", "musicbrainz.org", "feed.mochy.fun", "mochy-module-feed.mochyy.workers.dev",
 )
+
+internal fun soundcloudSignedInCookie(): String? = runCatching {
+    val cookies = CookieManager.getInstance()
+    listOf("https://soundcloud.com", "https://secure.soundcloud.com")
+        .mapNotNull { origin -> cookies.getCookie(origin)?.takeIf { it.isNotBlank() } }
+        .distinct()
+        .joinToString("; ")
+        .takeIf { it.isNotBlank() }
+}.getOrNull()
 
 private fun isAllowedSignInUrl(url: String, trusted: Boolean): Boolean {
     if (!url.startsWith("https://", ignoreCase = true)) return false
@@ -81,6 +91,11 @@ fun PopupSheetState.showModuleSignInSheet(module: MochyModule, viewModel: Module
                 if (id == ServiceIds.SPOTIFY) {
                     spotifySignedInCookie()?.let { spDc ->
                         viewModel.onSignInHeader(id, ServiceHeaders.SPOTIFY_COOKIE, spDc, "https://open.spotify.com/", finish)
+                    }
+                }
+                if (id == ServiceIds.SOUNDCLOUD) {
+                    soundcloudSignedInCookie()?.let { cookies ->
+                        viewModel.onSignInHeader(id, "cookie", cookies, "https://soundcloud.com/", finish)
                     }
                 }
             },

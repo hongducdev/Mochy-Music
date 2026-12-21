@@ -1,0 +1,15 @@
+{
+  "collection": [
+    {
+      "id": 9001,
+      "kind": "playlist",
+      "title": "Chill Mix",
+      "description": "A calm mix",
+      "track_count": 2,
+      "user": {"id": 1001, "username": "testuser", "permalink_url": "https://soundcloud.com/testuser"},
+      "artwork_url": "https://i1.sndcdn.com/artworks-9001-large.jpg",
+      "permalink_url": "https://soundcloud.com/testuser/sets/chill",
+      "tracks": [610000001, 550305384]
+    }
+  ]
+}

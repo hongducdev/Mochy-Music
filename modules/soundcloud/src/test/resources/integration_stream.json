@@ -1,0 +1,38 @@
+{
+  "collection": [
+    {
+      "type": "track",
+      "track": {
+        "id": 610000001,
+        "title": "Eastside",
+        "user": {"username": "benny blanco"},
+        "duration": 173000,
+        "streamable": true,
+        "policy": "ALLOW",
+        "permalink_url": "https://soundcloud.com/benny-blanco/eastside",
+        "media": {
+          "transcodings": [
+            {"url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:610000001/aac160/hls", "preset": "aac_160k", "snipped": false, "format": {"protocol": "hls"}}
+          ]
+        }
+      }
+    },
+    {
+      "type": "track",
+      "track": {
+        "id": 550305384,
+        "title": "Eastside (disco lines flip)",
+        "user": {"username": "MugaTunes"},
+        "duration": 235246,
+        "streamable": true,
+        "policy": "ALLOW",
+        "permalink_url": "https://soundcloud.com/mugatunes-vip/eastside-flip",
+        "media": {
+          "transcodings": [
+            {"url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:550305384/aac160/hls", "preset": "aac_160k", "snipped": false, "format": {"protocol": "hls"}}
+          ]
+        }
+      }
+    }
+  ]
+}

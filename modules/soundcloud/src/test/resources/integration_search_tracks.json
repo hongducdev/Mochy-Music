@@ -1,0 +1,76 @@
+{
+  "collection": [
+    {
+      "id": 550305384,
+      "kind": "track",
+      "title": "Eastside",
+      "user": {"username": "MugaTunes"},
+      "duration": 235246,
+      "streamable": true,
+      "policy": "ALLOW",
+      "permalink_url": "https://soundcloud.com/mugatunes-vip/eastside",
+      "artwork_url": "https://i1.sndcdn.com/artworks-550-large.jpg",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:550305384/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4"}
+          }
+        ]
+      }
+    },
+    {
+      "id": 470261487,
+      "kind": "track",
+      "title": "Preview Song",
+      "user": {"username": "preview"},
+      "duration": 30000,
+      "streamable": true,
+      "policy": "SNIP",
+      "media": {"transcodings": []}
+    },
+    {
+      "id": 999000111,
+      "kind": "track",
+      "title": "FairPlay Song",
+      "user": {"username": "protected"},
+      "duration": 180000,
+      "streamable": true,
+      "policy": "ALLOW",
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:999000111/cbc/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "cbc-encrypted-hls"}
+          }
+        ]
+      }
+    },
+    {
+      "id": 610000001,
+      "kind": "track",
+      "title": "Eastside",
+      "user": {"username": "benny blanco"},
+      "duration": 173000,
+      "streamable": true,
+      "policy": "ALLOW",
+      "permalink_url": "https://soundcloud.com/benny-blanco/eastside",
+      "artwork_url": "https://i1.sndcdn.com/artworks-610-large.jpg",
+      "publisher_metadata": {"artist": "benny blanco, Halsey, Khalid", "album_title": "Eastside", "isrc": "USUM71809132"},
+      "media": {
+        "transcodings": [
+          {
+            "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:610000001/aac160/hls",
+            "preset": "aac_160k",
+            "snipped": false,
+            "format": {"protocol": "hls", "mime_type": "audio/mp4"}
+          }
+        ]
+      }
+    }
+  ]
+}

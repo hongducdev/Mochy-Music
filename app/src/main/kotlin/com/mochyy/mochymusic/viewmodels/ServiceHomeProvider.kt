@@ -114,6 +114,7 @@ object ServiceHomeProvider {
             ServiceIds.SPOTIFY -> ImportSource.SPOTIFY
             ServiceIds.APPLE_MUSIC -> ImportSource.APPLE_MUSIC
             ServiceIds.NAVIDROME -> ImportSource.NAVIDROME
+            ServiceIds.SOUNDCLOUD -> ImportSource.SOUNDCLOUD
             else -> ImportSource.OTHER
         }
         val matcher = if (CatalogBackend.isAvailable.value) {

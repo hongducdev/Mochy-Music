@@ -113,9 +113,16 @@ object LinkImporter {
             LinkSource.TIDAL -> fetchTidal(resolved)
             LinkSource.DEEZER -> fetchDeezer(resolved)
             LinkSource.YOUTUBE -> fetchYouTube(resolved)
-            LinkSource.SOUNDCLOUD -> SoundCloudLink.fetch(resolved)
+            LinkSource.SOUNDCLOUD -> fetchSoundCloud(resolved)
             null -> throw LinkImportException("Paste a Spotify, Apple Music, Tidal, Deezer, YouTube Music or SoundCloud link.")
         }
+    }
+
+    private suspend fun fetchSoundCloud(url: String): ParsedImport {
+        ServiceIntegrationBackend.resolveLink(ServiceIds.SOUNDCLOUD, url)?.takeIf { it.tracks.isNotEmpty() }?.let { resolved ->
+            return resolved.toParsedImport(ImportSource.SOUNDCLOUD)
+        }
+        return SoundCloudLink.fetch(url)
     }
 
     /** share sheets often paste "check out this playlist! https://…" - take just the url */

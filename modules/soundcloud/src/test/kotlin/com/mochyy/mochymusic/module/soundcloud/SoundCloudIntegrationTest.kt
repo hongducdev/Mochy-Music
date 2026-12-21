@@ -1,0 +1,565 @@
+package com.mochyy.mochymusic.module.soundcloud
+
+import com.mochyy.mochymusic.module.AccountState
+import com.mochyy.mochymusic.module.HttpRequest
+import com.mochyy.mochymusic.module.HttpResponse
+import com.mochyy.mochymusic.module.ModuleHost
+import com.mochyy.mochymusic.module.ModuleStorage
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.net.URLDecoder
+import java.time.Instant
+import kotlin.io.path.createTempDirectory
+
+class SoundCloudIntegrationTest {
+
+    private fun resource(name: String): String =
+        requireNotNull(javaClass.classLoader?.getResource(name)) { "missing fixture $name" }.readText()
+
+    private inner class FakeHost(val routes: (HttpRequest) -> HttpResponse? = { null }) : ModuleHost {
+        val requests = ArrayList<HttpRequest>()
+        val logs = ArrayList<String>()
+        val stored = HashMap<String, String>()
+        override val storage = object : ModuleStorage {
+            override fun get(key: String) = stored[key]
+            override fun set(key: String, value: String?) {
+                if (value == null) stored.remove(key) else stored[key] = value
+            }
+        }
+
+        override fun http(request: HttpRequest): HttpResponse {
+            requests += request
+            return routes(request) ?: when {
+                request.url == "https://soundcloud.com/" ->
+                    HttpResponse(200, """<html><script src="https://a-v2.sndcdn.com/assets/app-int.js"></script></html>""".toByteArray())
+                request.url == "https://a-v2.sndcdn.com/assets/app-int.js" ->
+                    HttpResponse(200, """window.x={client_id:"$ClientId"}""".toByteArray())
+                request.url == "https://api-v2.soundcloud.com/me?client_id=$ClientId" ->
+                    HttpResponse(200, resource("integration_me.json").toByteArray())
+                request.url.startsWith("https://api-v2.soundcloud.com/tracks?ids=") ->
+                    HttpResponse(200, resource("integration_tracks_by_ids.json").toByteArray())
+                else -> HttpResponse(404, ByteArray(0))
+            }
+        }
+
+        override fun log(message: String) {
+            logs += message
+        }
+
+        override val folder: File = createTempDirectory("soundcloud-int").toFile()
+    }
+
+    private fun signedIn(routes: (HttpRequest) -> HttpResponse? = { null }): Pair<SoundCloudModule, FakeHost> {
+        val host = FakeHost(routes)
+        host.stored["client_id"] = ClientId
+        host.stored["oauth_token"] = Token
+        host.stored["user_id"] = "1001"
+        host.stored["account_label"] = "testuser"
+        host.stored["profile_name"] = "Test User"
+        host.stored["profile_handle"] = "testuser"
+        host.stored["profile_url"] = "https://soundcloud.com/testuser"
+        host.stored["profile_avatar"] = "https://i1.sndcdn.com/avatars-1001-t500x500.jpg"
+        host.stored["likes_count"] = "2"
+        val module = SoundCloudModule().also { it.attach(host) }
+        return module to host
+    }
+
+    private fun signedOut(routes: (HttpRequest) -> HttpResponse? = { null }): Pair<SoundCloudModule, FakeHost> {
+        val host = FakeHost(routes)
+        host.stored["client_id"] = ClientId
+        val module = SoundCloudModule().also { it.attach(host) }
+        return module to host
+    }
+
+    private fun queryParam(url: String, name: String): String? =
+        url.substringAfter('?', "").split('&')
+            .firstOrNull { it.startsWith("$name=") }
+            ?.substringAfter('=')
+            ?.let { URLDecoder.decode(it, "UTF-8") }
+
+    private fun bodyIds(request: HttpRequest): List<String> {
+        val root = Json.parseToJsonElement(request.body!!.decodeToString()) as JsonObject
+        val arr = (root["playlist"] as JsonObject)["tracks"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { element ->
+            when (element) {
+                is JsonObject -> (element["id"] as? JsonPrimitive)?.contentOrNull
+                is JsonPrimitive -> element.contentOrNull
+                else -> null
+            }
+        }
+    }
+
+    @Test
+    fun `captures a url decoded oauth cookie, verifies me, persists and signs out`() = runBlocking {
+        val host = FakeHost { request ->
+            if (request.url.startsWith("https://api-v2.soundcloud.com/me")) {
+                if (request.headers["Authorization"] == "OAuth oauth-token=decoded") {
+                    HttpResponse(200, resource("integration_me.json").toByteArray())
+                } else {
+                    HttpResponse(401, ByteArray(0))
+                }
+            } else null
+        }
+        host.stored["client_id"] = ClientId
+        val module = SoundCloudModule().also { it.attach(host) }
+        assertEquals(AccountState.SignedOut, module.accountState())
+
+        assertFalse(module.onSignInHeader("cookie", "oauth_token=oauth%2Dtoken%3Ddecoded", "https://evil.example/"))
+        assertNull(host.stored["oauth_token"])
+
+        assertTrue(
+            module.onSignInHeader(
+                "cookie",
+                "foo=bar; oauth_token=oauth%2Dtoken%3Ddecoded; auth_token=legacy",
+                "https://soundcloud.com/signin",
+            ),
+        )
+        assertEquals("oauth-token=decoded", host.stored["oauth_token"])
+        assertEquals("1001", host.stored["user_id"])
+        assertEquals("Test User", host.stored["profile_name"])
+        assertEquals(AccountState.SignedIn("testuser"), module.accountState())
+        val profile = module.profile()
+        assertNotNull(profile)
+        assertEquals("Test User", profile?.displayName)
+        assertEquals("testuser", profile?.handle)
+        assertEquals("https://i1.sndcdn.com/avatars-1001-t500x500.jpg", profile?.avatarUrl)
+        assertEquals("https://soundcloud.com/testuser", profile?.profileUrl)
+        val meRequest = host.requests.first { it.url.startsWith("https://api-v2.soundcloud.com/me") }
+        assertEquals("OAuth oauth-token=decoded", meRequest.headers["Authorization"])
+
+        // legacy auth_token cookie also works
+        val (legacy, legacyHost) = signedOut { request ->
+            if (request.url.startsWith("https://api-v2.soundcloud.com/me")) {
+                if (request.headers["Authorization"] == "OAuth legacy-token") {
+                    HttpResponse(200, resource("integration_me.json").toByteArray())
+                } else HttpResponse(401, ByteArray(0))
+            } else null
+        }
+        assertTrue(legacy.onSignInHeader("Cookie", "auth_token=legacy-token", "https://secure.soundcloud.com/"))
+        assertEquals("legacy-token", legacyHost.stored["oauth_token"])
+
+        // a new module instance sees the persisted account
+        val restarted = SoundCloudModule().also { it.attach(host) }
+        assertEquals(AccountState.SignedIn("testuser"), restarted.accountState())
+        assertEquals(AccountState.SignedIn("testuser"), restarted.verifyAccount())
+
+        restarted.signOut()
+        assertEquals(AccountState.SignedOut, restarted.accountState())
+        assertNull(restarted.profile())
+        assertNull(host.stored["oauth_token"])
+        assertNull(host.stored["user_id"])
+        assertNull(host.stored["profile_name"])
+        assertNull(host.stored["account_expired"])
+    }
+
+    @Test
+    fun `refuses a sign in when me rejects the token`() {
+        val host = FakeHost { request ->
+            if (request.url.startsWith("https://api-v2.soundcloud.com/me")) HttpResponse(401, ByteArray(0)) else null
+        }
+        host.stored["client_id"] = ClientId
+        val module = SoundCloudModule().also { it.attach(host) }
+        assertFalse(module.onSignInHeader("cookie", "oauth_token=bad-token", "https://soundcloud.com/"))
+        assertNull(host.stored["oauth_token"])
+        assertEquals(AccountState.SignedOut, module.accountState())
+        assertTrue(host.logs.any { "sign-in check failed" in it })
+    }
+
+    @Test
+    fun `verify reports expired on 401 and signed-in api calls mark the account expired`() = runBlocking {
+        val (module, host) = signedIn { request ->
+            if (request.url.startsWith("https://api-v2.soundcloud.com/me")) HttpResponse(401, ByteArray(0)) else null
+        }
+        val state = module.verifyAccount()
+        assertTrue(state is AccountState.Expired)
+        assertEquals("SoundCloud signed this session out. Sign in again.", (state as AccountState.Expired).reason)
+        assertTrue(module.accountState() is AccountState.Expired)
+
+        val (searching, searchHost) = signedIn { request ->
+            if (request.url.startsWith("https://api-v2.soundcloud.com/search/tracks")) HttpResponse(401, ByteArray(0)) else null
+        }
+        val error = runCatching { searching.searchCatalog("Eastside") }.exceptionOrNull()
+        assertTrue(error != null)
+        assertTrue(error!!.message.orEmpty().contains("signed this session out"))
+        assertTrue(searching.accountState() is AccountState.Expired)
+        val searchRequest = searchHost.requests.first { it.url.contains("/search/tracks") }
+        assertEquals("OAuth $Token", searchRequest.headers["Authorization"])
+    }
+
+    @Test
+    fun `search maps tracks, playlists and users while filtering previews and FairPlay only tracks`() = runBlocking {
+        val (module, host) = signedIn { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/search/tracks") ->
+                    HttpResponse(200, resource("integration_search_tracks.json").toByteArray())
+                request.url.startsWith("https://api-v2.soundcloud.com/search/playlists") ->
+                    HttpResponse(200, resource("integration_search_playlists.json").toByteArray())
+                request.url.startsWith("https://api-v2.soundcloud.com/search/users") ->
+                    HttpResponse(200, resource("integration_search_users.json").toByteArray())
+                else -> null
+            }
+        }
+        val result = module.search("east side & chill", limit = 20)
+        assertEquals(listOf("550305384", "610000001"), result.tracks.map { it.id })
+        assertEquals("MugaTunes", result.tracks[0].artist)
+        assertTrue(result.tracks[0].artworkUrl!!.endsWith("-t500x500.jpg"))
+        assertEquals("benny blanco, Halsey, Khalid", result.tracks[1].artist)
+        assertEquals("Eastside", result.tracks[1].album)
+        assertEquals("USUM71809132", result.tracks[1].isrc)
+        assertEquals("https://soundcloud.com/benny-blanco/eastside", result.tracks[1].shareUrl)
+
+        assertEquals(1, result.playlists.size)
+        val playlist = result.playlists.single()
+        assertEquals("9001", playlist.id)
+        assertEquals("Chill Mix", playlist.name)
+        assertEquals("A calm mix", playlist.description)
+        assertEquals(2, playlist.trackCount)
+        assertEquals("curator", playlist.ownerName)
+        assertEquals("https://soundcloud.com/curator", playlist.ownerUrl)
+        assertEquals("https://i1.sndcdn.com/artworks-9001-t500x500.jpg", playlist.artworkUrl)
+        assertEquals("https://soundcloud.com/curator/sets/chill", playlist.shareUrl)
+        assertFalse(playlist.isEditable)
+
+        assertEquals(1, result.artists.size)
+        val artist = result.artists.single()
+        assertEquals("221734701", artist.id)
+        assertEquals("Nine Vicious", artist.name)
+        assertEquals(93721L, artist.followers)
+        assertEquals("https://i1.sndcdn.com/avatars-221-t500x500.jpg", artist.artworkUrl)
+        assertEquals("https://soundcloud.com/ninesomnia", artist.shareUrl)
+
+        val searchRequests = host.requests.filter { it.url.contains("/search/") }
+        assertEquals(3, searchRequests.size)
+        assertTrue(searchRequests.all { it.headers["Authorization"] == "OAuth $Token" })
+        assertEquals("east side & chill", queryParam(searchRequests.first { it.url.contains("/search/tracks") }.url, "q"))
+        assertEquals(
+            "east%20side%20%26%20chill",
+            searchRequests.first { it.url.contains("/search/tracks") }.url.substringAfter("q=").substringBefore("&"),
+        )
+    }
+
+    @Test
+    fun `lists liked songs with hydration and writes track likes`() = runBlocking {
+        val (module, host) = signedIn { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/users/1001/track_likes?") && request.method == "GET" ->
+                    HttpResponse(200, resource("integration_track_likes.json").toByteArray())
+                request.url.startsWith("https://api-v2.soundcloud.com/users/1001/playlists_without_albums") ->
+                    HttpResponse(200, resource("integration_playlists.json").toByteArray())
+                request.url.startsWith("https://api-v2.soundcloud.com/users/1001/track_likes/610000001") && request.method == "PUT" ->
+                    HttpResponse(200, "{}".toByteArray())
+                request.url.startsWith("https://api-v2.soundcloud.com/users/1001/track_likes/610000001") && request.method == "DELETE" ->
+                    HttpResponse(204, ByteArray(0))
+                request.url.startsWith("https://api-v2.soundcloud.com/users/1001/track_likes/999") && request.method == "PUT" ->
+                    HttpResponse(403, ByteArray(0))
+                else -> null
+            }
+        }
+        val playlists = module.playlists()
+        assertEquals(2, playlists.size)
+        val likedPlaylist = playlists.first()
+        assertEquals(SoundCloudModule.LikedId, likedPlaylist.id)
+        assertTrue(likedPlaylist.isLiked)
+        assertTrue(likedPlaylist.isEditable)
+        assertEquals("Liked Tracks", likedPlaylist.name)
+        assertEquals(2, likedPlaylist.trackCount)
+        assertEquals("Test User", likedPlaylist.ownerName)
+        assertEquals("9001", playlists[1].id)
+        assertTrue(playlists[1].isEditable)
+
+        val liked = module.playlistTracks(likedPlaylist)
+        assertEquals(listOf("610000001", "550305384"), liked.map { it.id })
+        assertEquals(Instant.parse("2026-12-01T10:00:00Z").toEpochMilli(), liked[0].addedAtMs)
+        assertEquals("Eastside (disco lines flip)", liked[1].title)
+        assertEquals("MugaTunes", liked[1].artist)
+        assertTrue(host.requests.any { it.url.startsWith("https://api-v2.soundcloud.com/tracks?ids=550305384") })
+        val likesRequest = host.requests.first { it.url.contains("/track_likes?") }
+        assertEquals("OAuth $Token", likesRequest.headers["Authorization"])
+
+        assertTrue(module.setTrackLiked("610000001", true))
+        val likeReq = host.requests.last { it.url.contains("/track_likes/610000001") && it.method == "PUT" }
+        assertEquals(
+            "https://api-v2.soundcloud.com/users/1001/track_likes/610000001?client_id=$ClientId",
+            likeReq.url,
+        )
+        assertEquals("OAuth $Token", likeReq.headers["Authorization"])
+
+        assertTrue(module.setTrackLiked("610000001", false))
+        assertEquals("DELETE", host.requests.last { it.url.contains("/track_likes/610000001") }.method)
+
+        assertFalse(module.setTrackLiked("999", true))
+        assertTrue(host.logs.any { "like 999 failed" in it })
+        assertFalse(module.setTrackLiked("not-an-id", true))
+    }
+
+    @Test
+    fun `lists playlists and tracks and writes playlists with id payloads`() = runBlocking {
+        var currentTracks = listOf("610000001", "550305384")
+        val (module, host) = signedIn { request ->
+            val path = request.url.substringAfter("https://api-v2.soundcloud.com")
+            when {
+                path.startsWith("/users/1001/playlists_without_albums") ->
+                    HttpResponse(200, resource("integration_playlists.json").toByteArray())
+                path.startsWith("/playlists/9001?") && request.method == "GET" ->
+                    HttpResponse(200, resource("integration_playlist_full.json").toByteArray())
+                path.startsWith("/playlists/9001?") && request.method == "PUT" ->
+                    HttpResponse(200, resource("integration_playlist_full.json").toByteArray())
+                path.startsWith("/playlists/12345?") && request.method == "GET" -> {
+                    val list = currentTracks.joinToString(",") { "\"$it\"" }
+                    HttpResponse(
+                        200,
+                        """{"id":12345,"title":"New Mix","user":{"id":1001,"username":"testuser","permalink_url":"https://soundcloud.com/testuser"},"permalink_url":"https://soundcloud.com/testuser/sets/new-mix","tracks":[$list]}""".toByteArray(),
+                    )
+                }
+                path.startsWith("/playlists/12345?") && request.method == "PUT" -> {
+                    currentTracks = bodyIds(request)
+                    HttpResponse(200, """{"id":12345}""".toByteArray())
+                }
+                path.startsWith("/playlists?") && request.method == "POST" -> {
+                    val body = Json.parseToJsonElement(request.body!!.decodeToString()) as JsonObject
+                    val title = ((body["playlist"] as JsonObject)["title"] as? JsonPrimitive)?.contentOrNull
+                    if (title == "Refused") HttpResponse(422, ByteArray(0))
+                    else HttpResponse(
+                        201,
+                        """{"id":12345,"title":"$title","description":"Fresh list","user":{"id":1001,"username":"testuser","permalink_url":"https://soundcloud.com/testuser"},"permalink_url":"https://soundcloud.com/testuser/sets/new-mix"}""".toByteArray(),
+                    )
+                }
+                path.startsWith("/playlists/bad?") && request.method == "PUT" ->
+                    HttpResponse(404, ByteArray(0))
+                else -> null
+            }
+        }
+
+        val playlists = module.playlists()
+        assertEquals(listOf(SoundCloudModule.LikedId, "9001"), playlists.map { it.id })
+        assertTrue(playlists[1].isEditable)
+        assertEquals("https://soundcloud.com/testuser/sets/chill", playlists[1].shareUrl)
+
+        val tracks = module.playlistTracks(playlists[1])
+        assertEquals(listOf("610000001", "550305384"), tracks.map { it.id })
+        assertTrue(host.requests.any { it.url.contains("/playlists/9001?") && "representation=full" in it.url })
+        assertTrue(host.requests.any { it.url.startsWith("https://api-v2.soundcloud.com/tracks?ids=550305384") })
+
+        val created = module.createServicePlaylist("New Mix", "Fresh list")
+        assertNotNull(created)
+        assertEquals("12345", created?.id)
+        assertEquals("New Mix", created?.name)
+        assertEquals("Fresh list", created?.description)
+        assertEquals("https://soundcloud.com/testuser/sets/new-mix", created?.shareUrl)
+        assertTrue(created?.isEditable == true)
+        val createReq = host.requests.first { it.method == "POST" && it.url.contains("/playlists?") }
+        assertEquals("application/json", createReq.contentType)
+        val createBody = Json.parseToJsonElement(createReq.body!!.decodeToString()) as JsonObject
+        val playlistPayload = createBody["playlist"] as JsonObject
+        assertEquals("New Mix", (playlistPayload["title"] as JsonPrimitive).contentOrNull)
+        assertEquals("public", (playlistPayload["sharing"] as JsonPrimitive).contentOrNull)
+        assertEquals(0, (playlistPayload["tracks"] as JsonArray).size)
+
+        assertTrue(module.renameServicePlaylist("9001", "Renamed Mix"))
+        val renameReq = host.requests.last { it.method == "PUT" && it.url.contains("/playlists/9001?") }
+        val renameBody = Json.parseToJsonElement(renameReq.body!!.decodeToString()) as JsonObject
+        assertEquals("Renamed Mix", ((renameBody["playlist"] as JsonObject)["title"] as JsonPrimitive).contentOrNull)
+
+        assertTrue(module.addTracksToPlaylist("12345", listOf("700001")))
+        assertEquals(listOf("610000001", "550305384", "700001"), currentTracks)
+
+        assertTrue(module.removeTracksFromPlaylist("12345", listOf("550305384")))
+        assertEquals(listOf("610000001", "700001"), currentTracks)
+        val updateReqs = host.requests.filter { it.method == "PUT" && it.url.contains("/playlists/12345?") }
+        assertEquals(2, updateReqs.size)
+        assertEquals(listOf("610000001", "550305384", "700001"), bodyIds(updateReqs[0]))
+        assertEquals(listOf("610000001", "700001"), bodyIds(updateReqs[1]))
+
+        assertNull(module.createServicePlaylist("Refused", null))
+        assertTrue(host.logs.any { "create failed" in it && "422" in it })
+        assertFalse(module.renameServicePlaylist("bad", "Nope"))
+        assertTrue(host.logs.any { "rename failed" in it && "404" in it })
+    }
+
+    @Test
+    fun `maps history, shelves and recommendations`() = runBlocking {
+        val (module, host) = signedIn { request ->
+            val path = request.url.substringAfter("https://api-v2.soundcloud.com")
+            when {
+                path.startsWith("/me/play-history/tracks") ->
+                    HttpResponse(200, resource("integration_history.json").toByteArray())
+                path.startsWith("/users/1001/track_likes") ->
+                    HttpResponse(200, resource("integration_track_likes.json").toByteArray())
+                path.startsWith("/stream?") ->
+                    HttpResponse(200, resource("integration_stream.json").toByteArray())
+                path.startsWith("/charts?") ->
+                    HttpResponse(200, resource("integration_charts.json").toByteArray())
+                path.startsWith("/tracks/610000001/related") ->
+                    HttpResponse(200, resource("integration_related.json").toByteArray())
+                path.startsWith("/users/221734701/tracks") ->
+                    HttpResponse(200, resource("integration_user_tracks.json").toByteArray())
+                else -> null
+            }
+        }
+        val history = module.listeningHistory(limit = 10)
+        assertEquals(listOf("610000001", "550305384"), history.map { it.track.id })
+        assertEquals(Instant.parse("2026-12-10T08:30:00Z").toEpochMilli(), history[0].playedAtMs)
+        assertEquals("Chill Mix", history[0].contextName)
+        assertEquals("https://soundcloud.com/testuser/sets/chill", history[0].contextUrl)
+        assertEquals("Eastside (disco lines flip)", history[1].track.title)
+        assertEquals(Instant.parse("2026-12-09T07:00:00Z").toEpochMilli(), history[1].playedAtMs)
+        val historyReq = host.requests.first { it.url.contains("/me/play-history/tracks") }
+        assertEquals("OAuth $Token", historyReq.headers["Authorization"])
+
+        val shelves = module.personalizedShelves()
+        assertEquals(listOf("soundcloud:recent", "soundcloud:stream", "soundcloud:trending"), shelves.map { it.id })
+        assertEquals(listOf("610000001", "550305384"), shelves[0].tracks.map { it.id })
+        assertEquals("tracks", shelves[1].kind)
+        assertEquals(listOf("610000001", "550305384"), shelves[1].tracks.map { it.id })
+        assertEquals(listOf("700001", "700002"), shelves[2].tracks.map { it.id })
+        assertTrue(host.requests.any { it.url.contains("/charts?") && "kind=trending" in it.url && "genre=soundcloud%3Agenres%3Aall-music" in it.url })
+
+        val recs = module.recommendations(listOf("610000001"), listOf("221734701"), limit = 10)
+        assertEquals(listOf("800001", "800002", "810001"), recs.map { it.id })
+        assertEquals("Related One", recs[0].title)
+        assertEquals("Artist Track One", recs[2].title)
+        assertTrue(host.requests.any { it.url.contains("/tracks/610000001/related") })
+        assertTrue(host.requests.any { it.url.contains("/users/221734701/tracks") })
+    }
+
+    @Test
+    fun `history and shelves stay empty or public-safe while signed out`() = runBlocking {
+        val (module, _) = signedOut { request ->
+            when {
+                request.url.startsWith("https://api-v2.soundcloud.com/charts") ->
+                    HttpResponse(200, resource("integration_charts.json").toByteArray())
+                else -> null
+            }
+        }
+        assertTrue(module.listeningHistory(limit = 5).isEmpty())
+        val shelves = module.personalizedShelves()
+        assertEquals(listOf("soundcloud:trending"), shelves.map { it.id })
+    }
+
+    @Test
+    fun `parses links, resolves tracks, playlists and users, and builds share urls`() = runBlocking {
+        val (module, host) = signedIn { request ->
+            val path = request.url.substringAfter("https://api-v2.soundcloud.com")
+            when {
+                path.startsWith("/resolve?") -> {
+                    val target = queryParam(request.url, "url").orEmpty()
+                    when {
+                        "sets/" in target -> HttpResponse(200, resource("integration_playlist_full.json").toByteArray())
+                        else -> HttpResponse(200, resource("integration_track_610.json").toByteArray())
+                    }
+                }
+                path.startsWith("/tracks/610000001?") -> HttpResponse(200, resource("integration_track_610.json").toByteArray())
+                path.startsWith("/users/221734701?") -> HttpResponse(200, resource("integration_user.json").toByteArray())
+                path.startsWith("/users/221734701/tracks") -> HttpResponse(200, resource("integration_user_tracks.json").toByteArray())
+                path.startsWith("/search/tracks") -> HttpResponse(200, resource("integration_search_tracks.json").toByteArray())
+                path.startsWith("/search/playlists") -> HttpResponse(200, resource("integration_search_playlists.json").toByteArray())
+                path.startsWith("/search/users") -> HttpResponse(200, resource("integration_search_users.json").toByteArray())
+                else -> null
+            }
+        }
+
+        val trackRef = module.parseSoundCloudLink("https://soundcloud.com/benny-blanco/eastside?si=abc")
+        assertEquals(SoundCloudModule.SoundCloudLinkRef("track", resolveUrl = "https://soundcloud.com/benny-blanco/eastside"), trackRef)
+        val setRef = module.parseSoundCloudLink("https://soundcloud.com/curator/sets/chill/s-secret")
+        assertEquals("playlist", setRef?.kind)
+        assertEquals("https://soundcloud.com/curator/sets/chill/s-secret", setRef?.resolveUrl)
+        assertEquals("track", module.parseSoundCloudLink("https://soundcloud.com/tracks/610000001")?.kind)
+        assertEquals("610000001", module.parseSoundCloudLink("https://soundcloud.com/tracks/610000001")?.id)
+        assertEquals("playlist", module.parseSoundCloudLink("https://soundcloud.com/playlists/9001")?.kind)
+        assertEquals("user", module.parseSoundCloudLink("https://soundcloud.com/users/221734701")?.kind)
+        assertEquals("user", module.parseSoundCloudLink("https://soundcloud.com/ninesomnia/")?.kind)
+        assertNull(module.parseSoundCloudLink("https://soundcloud.com.evil.com/ninesomnia"))
+        assertNull(module.parseSoundCloudLink("ftp://soundcloud.com/ninesomnia"))
+
+        val track = module.resolveLink("https://soundcloud.com/benny-blanco/eastside")
+        assertNotNull(track)
+        assertEquals("track", track?.kind)
+        assertEquals("610000001", track?.id)
+        assertEquals("Eastside", track?.name)
+        assertEquals("benny blanco", track?.ownerName)
+        assertEquals("https://soundcloud.com/benny-blanco/eastside", track?.shareUrl)
+        assertEquals(listOf("610000001"), track?.tracks?.map { it.id })
+        assertTrue(track?.warnings.isNullOrEmpty())
+
+        val playlist = module.resolveLink("https://soundcloud.com/curator/sets/chill")
+        assertEquals("playlist", playlist?.kind)
+        assertEquals("9001", playlist?.id)
+        assertEquals("Chill Mix", playlist?.name)
+        assertEquals("testuser", playlist?.ownerName)
+        assertEquals("https://soundcloud.com/testuser/sets/chill", playlist?.shareUrl)
+        assertEquals(listOf("610000001", "550305384"), playlist?.tracks?.map { it.id })
+
+        val numericTrack = module.resolveLink("https://soundcloud.com/tracks/610000001")
+        assertEquals("610000001", numericTrack?.id)
+        assertTrue(host.requests.any { it.url.startsWith("https://api-v2.soundcloud.com/tracks/610000001?") })
+
+        val user = module.resolveLink("https://soundcloud.com/users/221734701")
+        assertEquals("user", user?.kind)
+        assertEquals("221734701", user?.id)
+        assertEquals("Nine Vicious", user?.name)
+        assertEquals("https://soundcloud.com/ninesomnia", user?.shareUrl)
+        assertEquals(listOf("810001"), user?.tracks?.map { it.id })
+
+        assertNull(module.resolveLink("https://example.com/not-soundcloud"))
+        assertNull(module.resolveLink("not a link"))
+
+        // search fills the permalink cache for shareUrlFor
+        module.search("Eastside")
+        assertEquals("https://soundcloud.com/benny-blanco/eastside", module.shareUrlFor("track", "610000001"))
+        assertEquals("https://soundcloud.com/curator/sets/chill", module.shareUrlFor("playlist", "9001"))
+        assertEquals("https://soundcloud.com/ninesomnia", module.shareUrlFor("artist", "221734701"))
+        assertEquals("https://soundcloud.com/playlists/42", module.shareUrlFor("playlist", "42"))
+        assertEquals("https://soundcloud.com/users/42", module.shareUrlFor("user", "42"))
+        assertEquals("https://soundcloud.com/tracks/42", module.shareUrlFor("track", "42"))
+        assertEquals("https://soundcloud.com/you/likes", module.shareUrlFor("liked", "anything"))
+    }
+
+    @Test
+    fun `extracts session tokens from cookie headers and direct names`() {
+        val (module, _) = signedOut()
+        assertEquals(
+            "abc=123; x",
+            module.extractSessionToken("cookie", "foo=1; oauth_token=abc%3D123%3B%20x; auth_token=legacy"),
+        )
+        assertEquals("legacy-token", module.extractSessionToken("Cookie", "auth_token=legacy%2Dtoken"))
+        assertEquals("direct-token", module.extractSessionToken("oauth_token", "direct-token"))
+        assertEquals("direct-legacy", module.extractSessionToken("auth_token", "direct-legacy"))
+        assertEquals("set-cookie-token", module.extractSessionToken("Set-Cookie", "oauth_token=set%2Dcookie%2Dtoken; Path=/; HttpOnly"))
+        assertNull(module.extractSessionToken("cookie", "foo=bar; session=123"))
+        assertNull(module.extractSessionToken("authorization", "Bearer abc"))
+    }
+
+    @Test
+    fun `matches a song link through search and ranking`() = runBlocking {
+        val (module, host) = signedOut { request ->
+            if (request.url.startsWith("https://api-v2.soundcloud.com/search/tracks")) {
+                HttpResponse(200, resource("integration_search_tracks.json").toByteArray())
+            } else null
+        }
+        val link = module.matchTrackLink(
+            title = "Eastside",
+            artists = listOf("benny blanco"),
+            album = "Eastside",
+            durationMs = 173_000,
+            isrc = "USUM71809132",
+        )
+        assertEquals("https://soundcloud.com/benny-blanco/eastside", link)
+        assertTrue(host.requests.isNotEmpty())
+    }
+
+    companion object {
+        private const val ClientId = "testclientid0123456789abcdefgh"
+        private const val Token = "oauth-token-123"
+    }
+}

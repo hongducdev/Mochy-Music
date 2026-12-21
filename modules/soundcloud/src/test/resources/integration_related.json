@@ -1,0 +1,32 @@
+{
+  "collection": [
+    {
+      "id": 800001,
+      "title": "Related One",
+      "user": {"username": "similar artist"},
+      "duration": 150000,
+      "streamable": true,
+      "policy": "ALLOW",
+      "permalink_url": "https://soundcloud.com/similar-artist/related-one",
+      "media": {
+        "transcodings": [
+          {"url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:800001/aac160/hls", "preset": "aac_160k", "snipped": false, "format": {"protocol": "hls"}}
+        ]
+      }
+    },
+    {
+      "id": 800002,
+      "title": "Related Two",
+      "user": {"username": "similar artist"},
+      "duration": 160000,
+      "streamable": true,
+      "policy": "ALLOW",
+      "permalink_url": "https://soundcloud.com/similar-artist/related-two",
+      "media": {
+        "transcodings": [
+          {"url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:800002/aac160/hls", "preset": "aac_160k", "snipped": false, "format": {"protocol": "hls"}}
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "collection": [
+    {
+      "played_at": "2026-12-10T08:30:00Z",
+      "context": {"title": "Chill Mix", "permalink_url": "https://soundcloud.com/testuser/sets/chill"},
+      "track": {
+        "id": 610000001,
+        "title": "Eastside",
+        "user": {"username": "benny blanco"},
+        "duration": 173000,
+        "streamable": true,
+        "policy": "ALLOW",
+        "permalink_url": "https://soundcloud.com/benny-blanco/eastside",
+        "publisher_metadata": {"artist": "benny blanco, Halsey, Khalid", "album_title": "Eastside"},
+        "media": {
+          "transcodings": [
+            {"url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:610000001/aac160/hls", "preset": "aac_160k", "snipped": false, "format": {"protocol": "hls"}}
+          ]
+        }
+      }
+    },
+    {
+      "played_at": "2026-12-09T07:00:00Z",
+      "track": {"id": 550305384}
+    }
+  ]
+}

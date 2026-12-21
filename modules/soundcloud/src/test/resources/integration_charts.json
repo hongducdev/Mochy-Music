@@ -1,0 +1,36 @@
+{
+  "collection": [
+    {
+      "track": {
+        "id": 700001,
+        "title": "Trending One",
+        "user": {"username": "chart artist"},
+        "duration": 180000,
+        "streamable": true,
+        "policy": "ALLOW",
+        "permalink_url": "https://soundcloud.com/chart-artist/trending-one",
+        "media": {
+          "transcodings": [
+            {"url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:700001/aac160/hls", "preset": "aac_160k", "snipped": false, "format": {"protocol": "hls"}}
+          ]
+        }
+      }
+    },
+    {
+      "track": {
+        "id": 700002,
+        "title": "Trending Two",
+        "user": {"username": "chart artist"},
+        "duration": 190000,
+        "streamable": true,
+        "policy": "ALLOW",
+        "permalink_url": "https://soundcloud.com/chart-artist/trending-two",
+        "media": {
+          "transcodings": [
+            {"url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:700002/aac160/hls", "preset": "aac_160k", "snipped": false, "format": {"protocol": "hls"}}
+          ]
+        }
+      }
+    }
+  ]
+}
