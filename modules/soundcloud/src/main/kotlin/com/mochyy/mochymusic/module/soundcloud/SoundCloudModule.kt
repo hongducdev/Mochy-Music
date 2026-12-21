@@ -491,7 +491,14 @@ class SoundCloudModule : SourceModule, ServiceIntegrationModule, ModuleIdentity 
         val wanted = limit.coerceIn(1, 50)
         val out = LinkedHashMap<String, IntegrationTrack>()
         val excluded = seedTracks.toSet()
-        for (seed in seedTracks.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(3)) {
+        val seedIds = seedTracks.map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { raw ->
+            when {
+                raw.all(Char::isDigit) -> raw
+                raw.startsWith("http", ignoreCase = true) -> resolveLink(raw)?.takeIf { it.kind == "track" }?.id
+                else -> cleanNumericId(raw)
+            }
+        }.distinct().take(3)
+        for (seed in seedIds) {
             if (out.size >= wanted) break
             val related = fetchTrackCollection(
                 "$TracksUrl/${enc(seed)}/related",
